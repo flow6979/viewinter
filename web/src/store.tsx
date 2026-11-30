@@ -4,6 +4,7 @@ import { Bytes, arrayRemove, arrayUnion, collection, deleteDoc, deleteField, doc
 import { track } from './analytics'
 import { auth, db, firebaseEnabled } from './firebase'
 import { pack, unpack } from './codec'
+import type { Highlight } from './highlights'
 
 type Progress = Record<string, boolean>
 
@@ -55,6 +56,9 @@ interface Store {
   saveNote: (slug: string, text: string) => Promise<void>
   /** Every stored note document (one per article), for the "My notes" page */
   listNotes: () => Promise<{ slug: string; text: string }[]>
+  /** Colour highlights a user painted on an article's lines (one doc per slug) */
+  loadHighlights: (slug: string) => Promise<Highlight[]>
+  saveHighlights: (slug: string, list: Highlight[]) => Promise<void>
   logout: () => Promise<void>
 }
 
@@ -62,6 +66,7 @@ const Ctx = createContext<Store | null>(null)
 
 const LOCAL_PROGRESS = 'hld.progress'
 const localNoteKey = (slug: string) => `hld.note.${slug}`
+const localHlKey = (slug: string) => `hld.hl.${slug}`
 
 export function readLocal<T>(key: string, fallback: T): T {
   try {
@@ -207,6 +212,42 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return out
   }, [user])
 
+  // Highlights are small JSON (a few offsets + the quoted text), so they are stored as a plain
+  // `data` string per article — no compression, same local-or-Firestore split as notes.
+  const loadHighlights = useCallback(
+    async (slug: string): Promise<Highlight[]> => {
+      if (user && db) {
+        const data = (await getDoc(doc(db, 'users', user.uid, 'highlights', slug))).data()?.data
+        try {
+          return typeof data === 'string' ? (JSON.parse(data) as Highlight[]) : []
+        } catch {
+          return []
+        }
+      }
+      return readLocal<Highlight[]>(localHlKey(slug), [])
+    },
+    [user],
+  )
+
+  const saveHighlights = useCallback(
+    async (slug: string, list: Highlight[]) => {
+      if (user && db) {
+        const ref = doc(db, 'users', user.uid, 'highlights', slug)
+        if (list.length) await setDoc(ref, { data: JSON.stringify(list), updatedAt: serverTimestamp() })
+        else await deleteDoc(ref)
+      } else if (list.length) {
+        writeLocal(localHlKey(slug), list)
+      } else {
+        try {
+          localStorage.removeItem(localHlKey(slug))
+        } catch {
+          /* storage blocked */
+        }
+      }
+    },
+    [user],
+  )
+
   const saveProfile = useCallback(
     async (p: Profile) => {
       setProfile(p)
@@ -246,8 +287,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ user, authReady, progress, profile, saveProfile, quiz, answerQuiz, starQuiz, toggle, loadNote, saveNote, listNotes, logout }),
-    [user, authReady, progress, profile, saveProfile, quiz, answerQuiz, starQuiz, toggle, loadNote, saveNote, listNotes, logout],
+    () => ({ user, authReady, progress, profile, saveProfile, quiz, answerQuiz, starQuiz, toggle, loadNote, saveNote, listNotes, loadHighlights, saveHighlights, logout }),
+    [user, authReady, progress, profile, saveProfile, quiz, answerQuiz, starQuiz, toggle, loadNote, saveNote, listNotes, loadHighlights, saveHighlights, logout],
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

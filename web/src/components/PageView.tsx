@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { agentic, allPages, behavioral, cs, dsa, rag, db, java, lld, lldProblems, localize, pageBySlug, quickLook, revisionBody, route, type Page } from '../content'
 import { ListPicker } from './ListPicker'
 import { navigate } from '../router'
@@ -6,6 +6,7 @@ import { readLocal, writeLocal } from '../store'
 import { TopicProblems } from '../dsa/PracticeView'
 import { useLang, useTr } from '../i18n'
 import { Markdown } from './Markdown'
+import { Highlighter } from './Highlighter'
 import { AnimateDiagramsContext } from './Mermaid'
 import { Icon, type IconName } from './Icon'
 import { Checklist } from './Checklist'
@@ -41,6 +42,7 @@ export function PageView({
 }) {
   const { lang } = useLang()
   const tr = useTr()
+  const bodyRef = useRef<HTMLDivElement>(null)
   const page = localize(source, lang)
   const related = page.related.map((s) => pageBySlug.get(s)).filter((p): p is Page => !!p)
   const isLld = page.kind === 'lld'
@@ -146,9 +148,12 @@ export function PageView({
           </button>
         </section>
       ) : (
-        <AnimateDiagramsContext.Provider value={true}>
-          <Markdown text={body} showAllCode={page.kind !== 'lld'} />
-        </AnimateDiagramsContext.Provider>
+        <div ref={bodyRef}>
+          <AnimateDiagramsContext.Provider value={true}>
+            <Markdown text={body} showAllCode={page.kind !== 'lld'} />
+          </AnimateDiagramsContext.Provider>
+          <Highlighter containerRef={bodyRef} slug={page.slug} signal={`${page.slug}:${mode}:${lang}`} />
+        </div>
       )}
       {page.kind === 'dsa' && <TopicProblems topic={page.slug} />}
       <Checklist page={page} />

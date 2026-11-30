@@ -126,6 +126,12 @@ service cloud.firestore {
           (request.resource.data.get('z', null) is bytes && request.resource.data.z.size() < 200000)
         );
       }
+      // Colour highlights per article: a small JSON `data` string (offsets + the quoted text)
+      match /highlights/{slug} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && request.resource.data.get('data', null) is string && request.resource.data.data.size() < 100000;
+      }
     }
   }
 }
