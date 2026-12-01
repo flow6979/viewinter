@@ -9,6 +9,7 @@ import { Markdown } from './Markdown'
 import { SectionedMarkdown } from './SectionedMarkdown'
 import { Highlighter } from './Highlighter'
 import { ExplainBack } from './ExplainBack'
+import { ListenButton } from './ListenButton'
 import { AnimateDiagramsContext } from './Mermaid'
 import { Icon, type IconName } from './Icon'
 import { Checklist } from './Checklist'
@@ -126,6 +127,7 @@ export function PageView({
           ))}
         </div>
         <span className="mode-caption muted small">{modes.find(([m]) => m === mode)?.[3]}</span>
+        <ListenButton text={body} />
       </div>
       {page.patterns.length > 0 && mode !== 'quick' && (
         <div className="row wrap tags">

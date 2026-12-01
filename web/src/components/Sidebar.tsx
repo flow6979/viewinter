@@ -4,6 +4,7 @@ import { agentic, agentPages, behavioral, cs, db, java, lld, lldProblems, locali
 import { readLocal, useStore, writeLocal } from '../store'
 import { useLang, useTr } from '../i18n'
 import { groupStats, pageStats } from '../progress'
+import { dueCount } from '../review'
 import { Icon, type IconName } from './Icon'
 
 export const shortTitle = (title: string) => title.replace(/^Design (an? )?/, '')
@@ -159,6 +160,8 @@ function SectionGroup({ section, current, match, filtering }: { section: Section
 export function Sidebar({ current, onNavigate }: { current: string; onNavigate: () => void }) {
   const { lang } = useLang()
   const tr = useTr()
+  const { quiz } = useStore()
+  const due = dueCount(quiz)
   const [filter, setFilter] = useState('')
   const f = filter.trim().toLowerCase()
   const match = (p: Page) =>
@@ -176,6 +179,15 @@ export function Sidebar({ current, onNavigate }: { current: string; onNavigate: 
       <a href={href('plan')} className={`side-item home ${current === 'plan' ? 'active' : ''}`}>
         <Icon name="plan" size={17} />
         {tr('Mera plan', 'My plan')}
+      </a>
+      <a href={href('review')} className={`side-item home ${current === 'review' ? 'active' : ''}`}>
+        <Icon name="star" size={17} />
+        {tr('Daily review', 'Daily review')}
+        {due > 0 && <span className="side-due">{due}</span>}
+      </a>
+      <a href={href('cockpit')} className={`side-item home ${current === 'cockpit' ? 'active' : ''}`}>
+        <Icon name="bolt" size={17} />
+        {tr('Day-of cockpit', 'Day-of cockpit')}
       </a>
       <a href={href('quiz')} className={`side-item home ${current === 'quiz' ? 'active' : ''}`}>
         <Icon name="quiz" size={17} />
