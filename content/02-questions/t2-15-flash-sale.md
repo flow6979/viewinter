@@ -64,6 +64,14 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 | Reservation | id, sale_id, user_id, status (`RESERVED`/`PAID`/`EXPIRED`), expires_at |
 | Order | id, user_id, sale_id, reservation_id, payment_id, status |
 
+```mermaid
+erDiagram
+  SALE ||--|| INVENTORY : tracks
+  SALE ||--o{ RESERVATION : has
+  RESERVATION ||--|| ORDER : "converts to"
+  SALE ||--o{ ORDER : has
+```
+
 ## Step 5: APIs
 
 ```http

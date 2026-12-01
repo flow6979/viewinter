@@ -70,6 +70,16 @@ askedAt: [Stripe, Amazon, Razorpay, PhonePe, Paytm, Uber]
 | Refund | id, intent_id, amount, status |
 | IdempotencyRecord | key, merchant_id, request_hash, response, status |
 
+```mermaid
+erDiagram
+  MERCHANT ||--o{ PAYMENT_INTENT : creates
+  PAYMENT_INTENT ||--o{ PAYMENT_ATTEMPT : has
+  PAYMENT_INTENT ||--o{ REFUND : refunds
+  PAYMENT_ATTEMPT ||--o{ LEDGER_ENTRY : posts
+  ACCOUNT ||--o{ LEDGER_ENTRY : holds
+  MERCHANT ||--o{ IDEMPOTENCY_RECORD : keys
+```
+
 ## Step 5: APIs
 
 ```http

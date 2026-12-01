@@ -69,6 +69,14 @@ askedAt: [OpenAI, Anthropic, Google, Microsoft, Meta, Amazon]
 | Document chunk (RAG) | id, user_id, doc_id, text, embedding |
 | Usage record | user_id, model, input_tokens, output_tokens, cost, ts |
 
+```mermaid
+erDiagram
+  USER ||--o{ CONVERSATION : owns
+  CONVERSATION ||--o{ MESSAGE : contains
+  USER ||--o{ DOCUMENT_CHUNK : uploads
+  USER ||--o{ USAGE_RECORD : accrues
+```
+
 ## Step 5: APIs
 
 ```http

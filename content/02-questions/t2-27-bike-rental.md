@@ -72,6 +72,17 @@ askedAt: [Uber, Ola, Amazon, Flipkart, Rapido, Yulu]
 | Zone | id, polygon, type (`PARKING`, `NO_PARKING`, `SLOW`, `NO_RIDE`), city |
 | OpsTask | id, vehicle_id, type (`SWAP_BATTERY`, `REBALANCE`, `REPAIR`, `RECOVER`), assignee |
 
+```mermaid
+erDiagram
+  USER ||--o{ RESERVATION : makes
+  USER ||--o{ RIDE : takes
+  VEHICLE ||--o{ RESERVATION : "held in"
+  VEHICLE ||--o{ RIDE : "used in"
+  VEHICLE ||--o{ VEHICLE_LOCATION : reports
+  VEHICLE ||--o{ OPS_TASK : "targeted by"
+  ZONE ||--o{ RIDE : "ends in"
+```
+
 ## Step 5: APIs
 
 ```http

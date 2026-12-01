@@ -65,6 +65,15 @@ askedAt: [Amazon, Meta, Uber, Flipkart, Microsoft]
 | Seat | show_id, seat_id, price_tier, status |
 | Booking | id, user_id, show_id, seat_ids, status (`PENDING`, `CONFIRMED`, `CANCELLED`), payment_id, idempotency_key |
 
+```mermaid
+erDiagram
+  EVENT ||--o{ SHOW : has
+  VENUE ||--o{ SHOW : hosts
+  SHOW ||--o{ SEAT : contains
+  SHOW ||--o{ BOOKING : for
+  BOOKING }o--o{ SEAT : locks
+```
+
 ## Step 5: APIs
 
 ```http

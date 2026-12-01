@@ -63,6 +63,12 @@ askedAt: [Google, Amazon, Stripe, Microsoft, Uber, Razorpay]
 | Bucket state (Redis) | key `rl:{rule_id}:{client_id}`, fields `tokens`, `last_refill_ts` |
 | Client identity | user_id / api_key / IP (from gateway auth) |
 
+```mermaid
+erDiagram
+  RULE ||--o{ BUCKET_STATE : governs
+  CLIENT ||--o{ BUCKET_STATE : maps
+```
+
 ## Step 5: APIs
 
 The limiter is internal; the client only sees headers.

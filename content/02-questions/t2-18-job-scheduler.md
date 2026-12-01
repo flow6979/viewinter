@@ -63,6 +63,12 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 | Execution (har run) | exec_id, job_id, scheduled_at, status (`SCHEDULED`/`QUEUED`/`RUNNING`/`SUCCEEDED`/`FAILED`/`DEAD`), attempt, lease_owner, lease_expires_at |
 | Worker | worker_id, capacity, last_heartbeat |
 
+```mermaid
+erDiagram
+  JOB ||--o{ EXECUTION : has
+  WORKER ||--o{ EXECUTION : runs
+```
+
 ## Step 5: APIs
 
 ```http

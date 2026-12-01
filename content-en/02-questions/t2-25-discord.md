@@ -69,6 +69,18 @@ askedAt: [Discord, Slack, Microsoft, Atlassian, Amazon, Meta]
 | Message | channel_id, bucket, message_id (Snowflake), author_id, content, mentions, attachments |
 | ReadState | user_id, channel_id, last_read_message_id, mention_count |
 
+```mermaid
+erDiagram
+  GUILD ||--o{ CHANNEL : contains
+  GUILD ||--o{ MEMBER : has
+  GUILD ||--o{ ROLE : defines
+  USER ||--o{ MEMBER : "joins as"
+  CHANNEL ||--o{ MESSAGE : holds
+  USER ||--o{ MESSAGE : authors
+  USER ||--o{ READSTATE : tracks
+  CHANNEL ||--o{ READSTATE : "tracked in"
+```
+
 ## Step 5: APIs
 
 ```http

@@ -70,6 +70,16 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 | AlertRule | id, query, threshold, window, channel |
 | Tenant | id, daily_quota, retention_days |
 
+```mermaid
+erDiagram
+  TENANT ||--o{ LOG_EVENT : emits
+  TENANT ||--o{ METRIC_POINT : emits
+  TENANT ||--o{ ALERT_RULE : defines
+  TENANT ||--o{ INDEX : owns
+  INDEX ||--o{ LOG_EVENT : stores
+  SPAN ||--o{ LOG_EVENT : correlates
+```
+
 ## Step 5: APIs
 
 ```http

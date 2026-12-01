@@ -65,6 +65,14 @@ askedAt: [Uber, Ola, Amazon, Google, Meta, Swiggy]
 | Ride | id, rider_id, driver_id, pickup, drop, status, fare, surge_multiplier, created_at |
 | FareEstimate | id, rider_id, pickup, drop, price, expires_at |
 
+```mermaid
+erDiagram
+  DRIVER ||--|| DRIVER_LOCATION : reports
+  RIDER ||--o{ RIDE : requests
+  DRIVER ||--o{ RIDE : serves
+  RIDER ||--o{ FARE_ESTIMATE : requests
+```
+
 ## Step 5: APIs
 
 ```http

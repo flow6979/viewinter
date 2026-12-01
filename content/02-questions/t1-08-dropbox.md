@@ -66,6 +66,16 @@ askedAt: [Dropbox, Google, Microsoft, Amazon, Atlassian]
 | Device | id, user_id, last_cursor (kahan tak sync hua) |
 | Share/ACL | file_id, user_id, role (`VIEWER`/`EDITOR`) |
 
+```mermaid
+erDiagram
+  USER ||--o{ FILE : owns
+  USER ||--o{ DEVICE : has
+  FILE ||--o{ FILE_VERSION : has
+  FILE_VERSION }o--o{ CHUNK : references
+  FILE ||--o{ SHARE : grants
+  USER ||--o{ SHARE : receives
+```
+
 ## Step 5: APIs
 
 ```http

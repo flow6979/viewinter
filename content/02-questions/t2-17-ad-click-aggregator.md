@@ -61,6 +61,13 @@ askedAt: [Google, Meta, Amazon, InMobi, Flipkart, Uber]
 | AdAggregate | ad_id, minute_bucket, country, device, click_count |
 | Ad | ad_id, campaign_id, advertiser_id, target_url |
 
+```mermaid
+erDiagram
+  AD ||--o{ CLICK_EVENT : generates
+  AD ||--o{ AD_AGGREGATE : "rolls up"
+  CLICK_EVENT ||--o{ AD_AGGREGATE : "counted in"
+```
+
 ## Step 5: APIs
 
 ```http

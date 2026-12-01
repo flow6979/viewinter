@@ -64,6 +64,14 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 | Ring | token → node mapping, sabke paas same copy (gossip se) |
 | Hint | target_node, key, value, version (jab replica down ho) |
 
+```mermaid
+erDiagram
+  RING ||--o{ NODE : maps
+  NODE ||--o{ KEY_VALUE : stores
+  NODE ||--o{ HINT : holds
+  HINT }o--|| NODE : targets
+```
+
 ## Step 5: APIs
 
 ```http

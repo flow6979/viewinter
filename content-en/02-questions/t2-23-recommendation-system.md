@@ -68,6 +68,16 @@ askedAt: [Netflix, Spotify, Google, Meta, Amazon, Flipkart]
 | Recommendation list | user_id, item_ids[], scores[], model_version, generated_at |
 | Experiment | id, variants, traffic_split |
 
+```mermaid
+erDiagram
+  USER ||--o{ EVENT : generates
+  ITEM ||--o{ EVENT : "appears in"
+  USER ||--o| RECOMMENDATION_LIST : receives
+  ITEM ||--o| EMBEDDING : has
+  USER ||--o| EMBEDDING : has
+  EXPERIMENT ||--o{ USER : "assigned to"
+```
+
 ## Step 5: APIs
 
 ```http

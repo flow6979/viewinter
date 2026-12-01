@@ -66,6 +66,14 @@ askedAt: [Google, Netflix, Amazon, Meta, Microsoft, Hotstar]
 | Upload | upload_id, video_id, parts_done, total_parts |
 | ViewCount | video_id, count (aggregated) |
 
+```mermaid
+erDiagram
+  USER_CHANNEL ||--o{ VIDEO : uploads
+  VIDEO ||--o{ RENDITION : has
+  VIDEO ||--o{ UPLOAD : tracks
+  VIDEO ||--|| VIEW_COUNT : counts
+```
+
 ## Step 5: APIs
 
 ```http

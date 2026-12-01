@@ -67,6 +67,14 @@ askedAt: [Meta, Twitter, Amazon, Google, LinkedIn, ShareChat]
 | Follow | follower_id, followee_id, created_at |
 | Feed entry (cache) | user_id → list of post_ids sorted by time |
 
+```mermaid
+erDiagram
+  USER ||--o{ POST : authors
+  USER ||--o{ FOLLOW : follows
+  USER ||--o{ FEED_ENTRY : has
+  POST ||--o{ FEED_ENTRY : "fans out to"
+```
+
 ## Step 5: APIs
 
 ```http

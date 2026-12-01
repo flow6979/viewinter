@@ -64,6 +64,14 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 | Ring | token → node mapping, every node has the same copy (via gossip) |
 | Hint | target_node, key, value, version (when a replica is down) |
 
+```mermaid
+erDiagram
+  RING ||--o{ NODE : maps
+  NODE ||--o{ KEY_VALUE : stores
+  NODE ||--o{ HINT : holds
+  HINT }o--|| NODE : targets
+```
+
 ## Step 5: APIs
 
 ```http

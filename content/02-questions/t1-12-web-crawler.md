@@ -69,6 +69,14 @@ askedAt: [Google, Amazon, Microsoft, Meta, Atlassian]
 | Domain | domain, robots_rules, crawl_delay, last_fetch_at, ip |
 | Frontier item | url, priority, domain (queue me) |
 
+```mermaid
+erDiagram
+  DOMAIN ||--o{ URL_RECORD : contains
+  DOMAIN ||--o{ FRONTIER_ITEM : schedules
+  URL_RECORD ||--|| FRONTIER_ITEM : enqueues
+  URL_RECORD ||--|| PAGE : stores
+```
+
 ## Step 5: APIs
 
 Internal system, public API nahi:

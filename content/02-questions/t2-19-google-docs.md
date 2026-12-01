@@ -65,6 +65,14 @@ askedAt: [Google, Microsoft, Atlassian, Notion, Zoho]
 | Permission | doc_id, user_id, role (OWNER/EDITOR/VIEWER) |
 | Presence (ephemeral) | doc_id, user_id, cursor position, color |
 
+```mermaid
+erDiagram
+  DOCUMENT ||--o{ OPERATION : has
+  DOCUMENT ||--o{ SNAPSHOT : has
+  DOCUMENT ||--o{ PERMISSION : grants
+  DOCUMENT ||--o{ PRESENCE : tracks
+```
+
 ## Step 5: APIs
 
 ```http

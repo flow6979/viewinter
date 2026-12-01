@@ -63,6 +63,13 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 | ScoreEvent | event_id, user_id, board_id, delta, ts |
 | UserScore | board_id, user_id, score, updated_at (durable copy in the DB) |
 
+```mermaid
+erDiagram
+  BOARD ||--o{ SCORE_EVENT : receives
+  BOARD ||--o{ USER_SCORE : holds
+  SCORE_EVENT ||--o{ USER_SCORE : updates
+```
+
 ## Step 5: APIs
 
 ```http

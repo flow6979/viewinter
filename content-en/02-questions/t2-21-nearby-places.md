@@ -66,6 +66,13 @@ askedAt: [Google, Amazon, Uber, Swiggy, Zomato]
 | User | id, name |
 | GeoIndex entry | geohash, business_id (derived data) |
 
+```mermaid
+erDiagram
+  BUSINESS ||--o{ REVIEW : has
+  USER ||--o{ REVIEW : writes
+  BUSINESS ||--|| GEOINDEX_ENTRY : indexes
+```
+
 ## Step 5: APIs
 
 ```http

@@ -71,6 +71,19 @@ askedAt: [Meta, Amazon, Google, Microsoft, ShareChat]
 | Story | id, user_id, media_key, created_at, expires_at |
 | FeedItem | user_id → list of post_ids (precomputed) |
 
+```mermaid
+erDiagram
+  USER ||--o{ POST : posts
+  USER ||--o{ FOLLOW : follows
+  USER ||--o{ LIKE : makes
+  USER ||--o{ COMMENT : writes
+  USER ||--o{ STORY : posts
+  POST ||--o{ LIKE : has
+  POST ||--o{ COMMENT : has
+  USER ||--o{ FEED_ITEM : owns
+  POST ||--o{ FEED_ITEM : "appears in"
+```
+
 ## Step 5: APIs
 
 ```http

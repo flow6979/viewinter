@@ -67,6 +67,12 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, Paytm]
 | User (optional) | id, api_key, plan |
 | Click event | short_code, timestamp, ip/country, user_agent, referrer |
 
+```mermaid
+erDiagram
+  USER ||--o{ URL_MAPPING : owns
+  URL_MAPPING ||--o{ CLICK_EVENT : generates
+```
+
 ## Step 5: APIs
 
 ```http

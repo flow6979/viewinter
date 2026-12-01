@@ -66,6 +66,14 @@ askedAt: [Amazon, Meta, Google, Swiggy, Flipkart, Paytm]
 | DeviceToken | user_id, platform (iOS/Android), token, last_active |
 | DeliveryEvent | notification_id, status (`QUEUED`/`SENT`/`DELIVERED`/`FAILED`/`OPENED`), provider, timestamp |
 
+```mermaid
+erDiagram
+  USER_PREFERENCE ||--o{ NOTIFICATION : gates
+  TEMPLATE ||--o{ NOTIFICATION : renders
+  NOTIFICATION ||--o{ DELIVERY_EVENT : produces
+  USER_PREFERENCE ||--o{ DEVICE_TOKEN : owns
+```
+
 ## Step 5: APIs
 
 ```http

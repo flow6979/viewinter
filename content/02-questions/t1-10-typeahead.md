@@ -66,6 +66,14 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 | Blocklist | offensive terms / patterns |
 | User history (optional) | user_id → recent queries |
 
+```mermaid
+erDiagram
+  QUERY_LOG ||--o{ QUERY_STATS : aggregates
+  QUERY_STATS ||--o{ PREFIX_ENTRY : builds
+  BLOCKLIST ||--o{ PREFIX_ENTRY : filters
+  QUERY_LOG ||--o{ USER_HISTORY : feeds
+```
+
 ## Step 5: APIs
 
 ```http

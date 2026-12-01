@@ -69,6 +69,17 @@ askedAt: [Amazon, Flipkart, Walmart, Myntra, Meesho, Shopify]
 | Order | id, user_id, items, amount, status, idempotency_key |
 | Shipment | id, order_id, warehouse_id, status, tracking_id |
 
+```mermaid
+erDiagram
+  PRODUCT ||--o{ INVENTORY : "stocked as"
+  WAREHOUSE ||--o{ INVENTORY : holds
+  INVENTORY ||--o{ RESERVATION : backs
+  ORDER ||--o{ RESERVATION : triggers
+  USER ||--o{ ORDER : places
+  USER ||--|| CART : owns
+  ORDER ||--o{ SHIPMENT : "fulfilled by"
+```
+
 `available = total - reserved`, not a separate column.
 
 ## Step 5: APIs

@@ -65,6 +65,16 @@ askedAt: [Swiggy, Zomato, Uber, DoorDash, Amazon, Flipkart]
 | Order | id, user_id, restaurant_id, partner_id, items, amount, status, idempotency_key |
 | DeliveryPartner | id, status (`OFFLINE`/`AVAILABLE`/`BUSY`), current_lat, current_lng |
 
+```mermaid
+erDiagram
+  RESTAURANT ||--o{ MENU_ITEM : lists
+  RESTAURANT ||--o{ ORDER : receives
+  USER ||--o{ ORDER : places
+  USER ||--|| CART : has
+  CART ||--o{ MENU_ITEM : contains
+  DELIVERY_PARTNER ||--o{ ORDER : delivers
+```
+
 ## Step 5: APIs
 
 ```http

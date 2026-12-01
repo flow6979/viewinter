@@ -70,6 +70,15 @@ askedAt: [Meta, Amazon, Microsoft, Google, Uber, Swiggy]
 | Receipt | chat_id, user_id, last_delivered_seq, last_read_seq |
 | Session | user_id → connection server id (registry) |
 
+```mermaid
+erDiagram
+  USER }o--o{ CHAT : "member of"
+  CHAT ||--o{ MESSAGE : contains
+  USER ||--o{ MESSAGE : sends
+  CHAT ||--o{ RECEIPT : tracks
+  USER ||--o{ SESSION : has
+```
+
 ## Step 5: APIs
 
 Real-time WebSocket pe, baaki REST.
