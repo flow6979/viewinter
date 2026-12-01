@@ -4,6 +4,7 @@ import { useStore } from '../store'
 import { useLang, useTr } from '../i18n'
 import { groupStats, pageStats } from '../progress'
 import { quizAccBySection, readinessFor, READINESS_TEXT } from '../mastery'
+import { dueCount } from '../review'
 import type { Section } from '../quizBank'
 import { shortTitle } from './Sidebar'
 import { buildPlan, daysUntil, type PlanInput } from '../plan'
@@ -46,6 +47,7 @@ export function Dashboard() {
   const everything = subjects.flatMap(([, p]) => p)
   const all = groupStats(everything, progress)
   const started = everything.filter((p) => pageStats(p, progress).done > 0).length
+  const due = dueCount(quiz)
 
 
   const quick: [IconName, string, string, string][] = [
@@ -54,6 +56,7 @@ export function Dashboard() {
     ['quiz', 'Quiz', tr('Har subject ke MCQs', 'MCQs, every subject'), href('quiz')],
     ['plan', tr('Mera plan', 'My plan'), tr('Day-by-day', 'Day by day'), href('plan')],
     ['bolt', tr('Day-of cockpit', 'Day-of cockpit'), tr('Last-minute revision', 'Last-minute revision'), href('cockpit')],
+    ['star', tr('Daily review', 'Daily review'), tr('Spaced repetition', 'Spaced repetition'), href('review')],
     ['list', tr('Meri lists', 'My lists'), tr('Revise sets', 'Revise sets'), href('lists')],
     ['file', 'Resume', tr('Sawal + score', 'Questions + score'), href('resume')],
   ]
@@ -105,6 +108,21 @@ export function Dashboard() {
       </nav>
 
       <PlanCard />
+
+      {due > 0 && (
+        <a className="review-banner" href={href('review')}>
+          <span className="rb-icon">
+            <Icon name="star" size={18} />
+          </span>
+          <span className="rb-text">
+            <b>{tr(`${due} sawal review ke liye due`, `${due} ${due === 1 ? 'question' : 'questions'} due for review`)}</b>
+            <span className="muted small">{tr('Galat aur starred sawal, spaced repetition pe wapas', 'Wrong and starred questions, spaced out')}</span>
+          </span>
+          <span className="rb-cta">
+            {tr('Review karo', 'Review')} <Icon name="arrow" size={15} />
+          </span>
+        </a>
+      )}
 
       <Readiness subjects={subjects} progress={progress} quizA={quiz.a} />
 

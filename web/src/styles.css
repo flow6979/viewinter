@@ -206,6 +206,22 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .rd-focus { margin: 12px 0 0; }
 @media (max-width: 560px) { .rd { grid-template-columns: 5.5rem 1fr auto; gap: 8px; } .rd-name { font-size: 0.82rem; } }
 
+/* ---- Spaced-repetition review ------------------------------------------------------------------ */
+.review-banner { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--ai) 45%, var(--line)); background: color-mix(in srgb, var(--ai) 9%, transparent); color: var(--ink); }
+.review-banner:hover { border-color: var(--ai); }
+.rb-icon { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex: none; border-radius: 9px; background: color-mix(in srgb, var(--ai) 18%, transparent); color: var(--ai); }
+.rb-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rb-cta { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ai); white-space: nowrap; }
+.review { max-width: 720px; margin: 0 auto; }
+.review-head { margin-bottom: 16px; }
+.review-head h1 { margin: 0.2em 0 0.5em; font-size: clamp(1.4rem, 3vw, 1.9rem); }
+.review-progress { height: 8px; border-radius: 99px; background: var(--accent-soft); overflow: hidden; margin-bottom: 6px; }
+.review-progress i { display: block; height: 100%; background: var(--ai); border-radius: 99px; transition: width 0.3s; }
+.review-empty { text-align: center; padding: 40px 20px; display: flex; flex-direction: column; align-items: center; gap: 10px; color: var(--muted); }
+.review-empty p { margin: 0; color: var(--ink); }
+.review-empty .muted { color: var(--muted); }
+.review-empty svg { color: var(--ok); }
+
 /* ---- Day-of cockpit ---------------------------------------------------------------------------- */
 .cockpit { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
 .cockpit-head h1 { font-size: clamp(1.5rem, 3.5vw, 2rem); margin: 0.2em 0 0.3em; }

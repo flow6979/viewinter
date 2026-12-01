@@ -5,6 +5,7 @@ import { useLang, useTr } from '../i18n'
 import { daysUntil } from '../plan'
 import { pageStats } from '../progress'
 import { quizAccBySection, readinessFor, READINESS_TEXT } from '../mastery'
+import { dueCount } from '../review'
 import type { Section } from '../quizBank'
 import { href } from '../router'
 import { shortTitle } from './Sidebar'
@@ -36,6 +37,7 @@ export function Cockpit() {
     return SUBJECTS.map(([label, pages, section]) => ({ label, pages, section, r: readinessFor(pages, progress, section, acc) })).sort((a, b) => a.r.score - b.r.score)
   }, [progress, quiz])
 
+  const due = dueCount(quiz)
   const started = ranked.filter((x) => x.r.label !== 'untouched')
   const weak = (started.length ? started : ranked).filter((x) => x.r.label === 'shaky' || x.r.label === 'solid').slice(0, 4)
 
@@ -112,6 +114,9 @@ export function Cockpit() {
 
       <section className="cockpit-card">
         <div className="cockpit-row">
+          <a className="cockpit-chip" href={href('review')}>
+            <Icon name="star" size={15} /> {tr('Daily review', 'Daily review')} {due ? `· ${due}` : ''}
+          </a>
           <a className="cockpit-chip" href={href('quiz')}>
             <Icon name="quiz" size={15} /> {tr('Starred quiz', 'Starred quiz')} {starred ? `· ${starred}` : ''}
           </a>
