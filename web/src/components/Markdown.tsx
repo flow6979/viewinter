@@ -87,16 +87,15 @@ function urlTransform(url: string) {
   return url.startsWith('data:image/') ? url : defaultUrlTransform(url)
 }
 
-export const Markdown = memo(function Markdown({ text, showAllCode = false }: { text: string; showAllCode?: boolean }) {
-  return (
-    <ShowAllCodeContext.Provider value={showAllCode}>
-    <div className="md">
-      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
-        {deTex(text)}
-      </ReactMarkdown>
-    </div>
-    </ShowAllCodeContext.Provider>
+// `bare` renders without the `.md` wrapper, so a parent (e.g. SectionedMarkdown) can keep one `.md`
+// root around several pieces — the highlighter and `.md` styles then apply across the whole article.
+export const Markdown = memo(function Markdown({ text, showAllCode = false, bare = false }: { text: string; showAllCode?: boolean; bare?: boolean }) {
+  const body = (
+    <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
+      {deTex(text)}
+    </ReactMarkdown>
   )
+  return <ShowAllCodeContext.Provider value={showAllCode}>{bare ? body : <div className="md">{body}</div>}</ShowAllCodeContext.Provider>
 })
 
 function Fenced({ lang, code }: { lang?: string; code: string }) {

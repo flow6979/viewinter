@@ -19,6 +19,14 @@ usedIn: [t1-03-news-feed, t1-04-whatsapp-chat, t1-05-bookmyshow, t1-11-payment-s
 
 Network partition real life me hota hi hai, isliye **P mandatory hai**. Asli choice hai: **partition ke time C ya A**.
 
+```mermaid
+flowchart TD
+  P{"Abhi network partition hai?"} -- "Nahi" --> N["Normally chalao, fast aur consistent"]
+  P -- "Haan" --> Q{"Ek chunna padega"}
+  Q -- "C chuno" --> CP["CP: reject ya wait, kabhi galat nahi. Postgres, Spanner, etcd"]
+  Q -- "A chuno" --> AP["AP: hamesha jawab, stale ho sakta. Cassandra, Dynamo, DNS"]
+```
+
 | Choice | Partition pe kya hota hai | Examples |
 |---|---|---|
 | **CP** | Kuch requests reject/wait, par galat data nahi | Postgres (single leader), Spanner, ZooKeeper, etcd, HBase |

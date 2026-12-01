@@ -6,6 +6,7 @@ import { readLocal, writeLocal } from '../store'
 import { TopicProblems } from '../dsa/PracticeView'
 import { useLang, useTr } from '../i18n'
 import { Markdown } from './Markdown'
+import { SectionedMarkdown } from './SectionedMarkdown'
 import { Highlighter } from './Highlighter'
 import { AnimateDiagramsContext } from './Mermaid'
 import { Icon, type IconName } from './Icon'
@@ -150,7 +151,12 @@ export function PageView({
       ) : (
         <div ref={bodyRef}>
           <AnimateDiagramsContext.Provider value={true}>
-            <Markdown text={body} showAllCode={page.kind !== 'lld'} />
+            {/* HLD pages (topics + questions) get collapsible section drop-downs for easier scanning */}
+            {page.kind === 'topic' || page.kind === 'question' ? (
+              <SectionedMarkdown text={body} showAllCode slug={page.slug} />
+            ) : (
+              <Markdown text={body} showAllCode={page.kind !== 'lld'} />
+            )}
           </AnimateDiagramsContext.Provider>
           <Highlighter containerRef={bodyRef} slug={page.slug} signal={`${page.slug}:${mode}:${lang}`} />
         </div>

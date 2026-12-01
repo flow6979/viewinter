@@ -189,6 +189,29 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .md th, .md td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
 .md th { background: var(--accent-soft); font-weight: 700; }
 .md input[type='checkbox'] { margin-right: 6px; }
+
+/* ---- Collapsible article sections (HLD topics + questions) ------------------------------------- */
+.sec-controls { display: flex; justify-content: flex-end; margin: 0.6em 0 0; }
+.md-section { border-top: 1px dashed var(--line); }
+.md-section > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 10px;
+  margin: 0; padding: 0.7em 0 0.55em; font-size: 1.3rem; font-weight: 700; font-family: var(--f-display);
+  color: var(--ink); user-select: none; transition: color 0.12s;
+}
+.md-section > summary::-webkit-details-marker, .md-section > summary::marker { display: none; content: ''; }
+.md-section > summary:hover { color: var(--accent); }
+.md-section > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sec-chev { color: var(--muted); font-size: 0.8em; flex: none; transition: transform 0.15s; }
+.md-section[open] > summary .sec-chev { transform: rotate(0deg); }
+.md-section:not([open]) > summary .sec-chev { transform: rotate(-90deg); }
+.md-section:not([open]) > summary:hover .sec-chev { color: var(--accent); }
+.sec-title { min-width: 0; }
+/* Hide collapsed bodies explicitly: the UA <details> hiding is unreliable with React-controlled `open` */
+.md-section:not([open]) > .md-section-body { display: none; }
+.md-section-body { padding-bottom: 0.5em; }
+/* headings already carry their own spacing; the summary replaces the old h2 top rule */
+.md-section-body > :first-child { margin-top: 0; }
+.md-section .star-mark { color: var(--accent); }
 .mermaid-box { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; overflow-x: auto; margin: 1em 0; text-align: center; }
 .mermaid-box svg { max-width: 100%; height: auto; }
 .mermaid-error { border: 1px dashed var(--warn); border-radius: 8px; padding: 10px; margin: 1em 0; }

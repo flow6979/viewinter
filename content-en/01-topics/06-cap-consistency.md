@@ -19,6 +19,14 @@ usedIn: [t1-03-news-feed, t1-04-whatsapp-chat, t1-05-bookmyshow, t1-11-payment-s
 
 Network partitions do happen in real life, so **P is mandatory**. The real choice is: **C or A during a partition**.
 
+```mermaid
+flowchart TD
+  P{"Network partition right now?"} -- "No" --> N["Serve normally, fast and consistent"]
+  P -- "Yes" --> Q{"Must choose one"}
+  Q -- "Choose C" --> CP["CP: reject or wait, never wrong. Postgres, Spanner, etcd"]
+  Q -- "Choose A" --> AP["AP: always answer, may be stale. Cassandra, Dynamo, DNS"]
+```
+
 | Choice | What happens during a partition | Examples |
 |---|---|---|
 | **CP** | Some requests are rejected/wait, but no wrong data | Postgres (single leader), Spanner, ZooKeeper, etcd, HBase |
