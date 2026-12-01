@@ -190,6 +190,22 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .md th { background: var(--accent-soft); font-weight: 700; }
 .md input[type='checkbox'] { margin-right: 6px; }
 
+/* ---- Dashboard readiness (per-subject confidence, not just % done) ----------------------------- */
+.readiness .rd-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rd { display: grid; grid-template-columns: 7.5rem 1fr auto; align-items: center; gap: 12px; }
+.rd-name { font-weight: 600; font-size: 0.9rem; }
+.rd-bar { height: 8px; border-radius: 99px; background: var(--accent-soft); overflow: hidden; }
+.rd-bar i { display: block; height: 100%; border-radius: 99px; transition: width 0.3s; background: var(--muted); }
+.rd-tag { font: 600 0.72rem/1 var(--f-mono); letter-spacing: 0.03em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.rd-ready .rd-bar i { background: var(--ok); }
+.rd-ready .rd-tag { color: var(--ok); }
+.rd-solid .rd-bar i { background: var(--accent); }
+.rd-solid .rd-tag { color: var(--accent); }
+.rd-shaky .rd-bar i { background: var(--danger); }
+.rd-shaky .rd-tag { color: var(--danger); }
+.rd-focus { margin: 12px 0 0; }
+@media (max-width: 560px) { .rd { grid-template-columns: 5.5rem 1fr auto; gap: 8px; } .rd-name { font-size: 0.82rem; } }
+
 /* ---- Collapsible article sections (HLD topics + questions) ------------------------------------- */
 .sec-controls { display: flex; justify-content: flex-end; margin: 0.6em 0 0; }
 .md-section { border-top: 1px dashed var(--line); }

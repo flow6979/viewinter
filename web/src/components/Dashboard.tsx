@@ -3,6 +3,8 @@ import { agentic, agentPages, behavioral, cs, db, dsa, java, rag, lld, lldProble
 import { useStore } from '../store'
 import { useLang, useTr } from '../i18n'
 import { groupStats, pageStats } from '../progress'
+import { quizAccBySection, readinessFor, READINESS_TEXT } from '../mastery'
+import type { Section } from '../quizBank'
 import { shortTitle } from './Sidebar'
 import { buildPlan, daysUntil, type PlanInput } from '../plan'
 import { withListPages } from '../lists'
@@ -25,21 +27,21 @@ function Ring({ value }: { value: number }) {
 }
 
 export function Dashboard() {
-  const { progress, profile, user } = useStore()
+  const { progress, profile, user, quiz } = useStore()
   const { lang } = useLang()
   const tr = useTr()
   const firstName = user?.displayName?.split(' ')[0]
   const daysLeft = daysUntil(profile.interviewDate)
-  const subjects: [string, Page[]][] = [
-    ['HLD', [...topics, ...questions]],
-    ['LLD', [...lld, ...lldProblems]],
-    ['Java', java],
-    ['Databases', db],
-    ['CS', cs],
-    ['Behavioral', behavioral],
-    ['DSA', dsa],
-    ['RAG', rag],
-    ['Agentic AI', [...agentic, ...agentPages]],
+  const subjects: [string, Page[], Section | null][] = [
+    ['HLD', [...topics, ...questions], 'hld'],
+    ['LLD', [...lld, ...lldProblems], 'lld'],
+    ['Java', java, 'java'],
+    ['Databases', db, 'db'],
+    ['CS', cs, 'cs'],
+    ['Behavioral', behavioral, null],
+    ['DSA', dsa, 'dsa'],
+    ['RAG', rag, 'rag'],
+    ['Agentic AI', [...agentic, ...agentPages], 'agents'],
   ]
   const everything = subjects.flatMap(([, p]) => p)
   const all = groupStats(everything, progress)
@@ -103,6 +105,8 @@ export function Dashboard() {
 
       <PlanCard />
 
+      <Readiness subjects={subjects} progress={progress} quizA={quiz.a} />
+
       <section className="dash-section" aria-label="Progress">
         <div className="dash-head">
           <span className="eyebrow">{tr('Progress', 'Progress')}</span>
@@ -164,6 +168,46 @@ export function Dashboard() {
 
       <Guide />
     </div>
+  )
+}
+
+/** Per-subject readiness: how much you've read blended with how well you answer quizzes, not just % done */
+function Readiness({ subjects, progress, quizA }: { subjects: [string, Page[], Section | null][]; progress: Record<string, boolean>; quizA: Record<string, 0 | 1> }) {
+  const { lang } = useLang()
+  const tr = useTr()
+  const acc = quizAccBySection(quizA)
+  const rows = subjects.map(([label, pages, section]) => ({ label, pages, r: readinessFor(pages, progress, section, acc) }))
+  const started = rows.filter((x) => x.r.label !== 'untouched')
+  if (!started.length) return null
+  const weakest = [...started].sort((a, b) => a.r.score - b.r.score)[0]
+  const focusPage = weakest.pages.find((p) => !pageStats(p, progress).complete)
+
+  return (
+    <section className="dash-section readiness" aria-label={tr('Readiness', 'Readiness')}>
+      <div className="dash-head">
+        <span className="eyebrow">{tr('Readiness', 'Readiness')}</span>
+        <span className="muted small">{tr('Padhai + quiz accuracy, sirf % nahi', 'Reading + quiz accuracy, not just % done')}</span>
+      </div>
+      <ul className="rd-list">
+        {rows.map((x) => (
+          <li key={x.label} className={`rd rd-${x.r.label}`}>
+            <span className="rd-name">{x.label}</span>
+            <span className="rd-bar" role="progressbar" aria-valuenow={x.r.score} aria-valuemin={0} aria-valuemax={100}>
+              <i style={{ width: `${x.r.label === 'untouched' ? 0 : Math.max(4, x.r.score)}%` }} />
+            </span>
+            <span className="rd-tag">
+              {x.r.label === 'untouched' ? '—' : READINESS_TEXT[x.r.label][lang]}
+              {x.r.quizAcc !== null && <span className="muted"> · {x.r.quizAcc}%</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {focusPage && (
+        <p className="rd-focus small">
+          {tr('Abhi yahan dhyan do', 'Focus here next')}: <a href={route(focusPage)}>{weakest.label} — {shortTitle(localize(focusPage, lang).title)}</a>
+        </p>
+      )}
+    </section>
   )
 }
 
