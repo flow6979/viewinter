@@ -139,11 +139,25 @@ export function Mermaid({ code }: { code: string }) {
     )
   }
   if (!animate) return <div className="mermaid-box" ref={ref} />
+  // When the diagram is playable, clicking anywhere on it toggles play/pause (the button is just an indicator)
   return (
-    <div className="mermaid-wrap">
+    <div
+      className={`mermaid-wrap${playable ? ' playable' : ''}`}
+      onClick={playable ? () => setPaused((p) => !p) : undefined}
+      title={playable ? (paused ? 'Play diagram' : 'Pause diagram') : undefined}
+    >
       <div className="mermaid-box" ref={ref} />
       {playable && (
-        <button type="button" className="dp-toggle" onClick={() => setPaused((p) => !p)} aria-label={paused ? 'Play diagram' : 'Pause diagram'} title={paused ? 'Play' : 'Pause'}>
+        <button
+          type="button"
+          className="dp-toggle"
+          onClick={(e) => {
+            e.stopPropagation()
+            setPaused((p) => !p)
+          }}
+          aria-label={paused ? 'Play diagram' : 'Pause diagram'}
+          title={paused ? 'Play' : 'Pause'}
+        >
           {paused ? '▶' : '❚❚'}
         </button>
       )}

@@ -43,29 +43,32 @@ const QUICK: Record<Lang, Record<Page['kind'], string[]>> = {
   },
 }
 
-/** Diagrams in an answer, exactly as drawn (```mermaid blocks) */
+/** Visuals in an answer, exactly as drawn: ```mermaid blocks and Markdown images (notes can store both). */
 const diagramsIn = (md: string) => md.match(/```mermaid\s*\n[\s\S]*?```/g) ?? []
+const imagesIn = (md: string) => md.match(/!\[[^\]]*\]\([^)\s]+\)/g) ?? []
 
-/** Puts the diagrams right after the note's first paragraph (the gist), so the picture comes first */
-function withDiagrams(body: string, diagrams: string[]) {
-  const fresh = diagrams.filter((d) => !body.includes(d.trim()))
+/** Puts any answer visuals right after the note's first paragraph (the gist), so the picture comes first.
+ *  Each is added only if the note body does not already contain it, so nothing is duplicated. */
+function withVisuals(body: string, visuals: string[]) {
+  const fresh = visuals.filter((v) => !body.includes(v.trim()))
   if (!fresh.length) return body
   const cut = body.indexOf('\n\n')
   const block = fresh.join('\n\n')
   return cut < 0 ? `${body}\n\n${block}` : `${body.slice(0, cut)}\n\n${block}${body.slice(cut)}`
 }
 
-/** Turns one Ask AI exchange into a short revision note (heading + summarised body) */
+/** Turns one Ask AI exchange into a faithful revision note (heading + full, well-structured body) */
 function notePrompt(pageTitle: string, question: string, answer: string, lang: Lang) {
-  return `A candidate studying "${pageTitle}" for interviews asked a question and got the answer below. Turn it into ONE quick-revision note.
+  return `A candidate studying "${pageTitle}" for interviews asked a question and got the answer below. Turn it into ONE revision note they can rely on later.
 Return only JSON: {"title": string, "body": string}
 - title: 3-8 words naming the exact concept (not "Answer" or "Summary").
-- body: Markdown to revise in 30 seconds and understand later:
-  - first line: **Gist:** one sentence
-  - 3-6 bullets with the key points (facts, numbers, trade-offs, steps)
-  - when useful: **Example:** one line, and **Say it in the interview:** one sentence
-  - do NOT include mermaid diagrams: the answer's diagrams are added to the note as they are
-  - keep code only if it is essential, and keep it short
+- body: clean, well-structured Markdown that KEEPS EVERY IMPORTANT POINT from the answer. Do NOT cut important content to make it shorter — completeness matters more than brevity.
+  - start with one line: **Gist:** one sentence
+  - then organise the full content with short sub-headings and bullets: all the key facts, numbers, trade-offs, steps, edge cases, caveats and examples from the answer
+  - keep tables, and keep any code that matters (complete enough to be useful, not truncated)
+  - add a **Say it in the interview:** line when the answer has a crisp way to put it
+  - you MAY add one small mermaid diagram or keep an image if it makes the concept easier to remember
+  - the answer's own diagrams and images are preserved automatically, so you do not need to repeat them
 Write in ${lang === 'en' ? 'clear, simple English' : 'simple Hinglish (Roman Hindi + English tech terms)'}. ${NO_TEX}
 
 Question: ${question}
@@ -119,8 +122,8 @@ export function ChatPanel({
     try {
       const r = await longJson<{ title?: string; body?: string }>(notePrompt(page.title, question, answer, lang))
       if (!r?.body?.trim()) throw new Error(tr('AI ne khaali note diya', 'The AI returned an empty note'))
-      // Diagrams are the best part for revision: carry them over verbatim instead of trusting the summary
-      const body = withDiagrams(r.body.trim().replace(/```mermaid[\s\S]*?```/g, '').replace(/\n{3,}/g, '\n\n').trim(), diagramsIn(answer))
+      // Carry over the answer's diagrams and images verbatim (deduped), so nothing visual is lost from it
+      const body = withVisuals(r.body.trim().replace(/\n{3,}/g, '\n\n').trim(), [...diagramsIn(answer), ...imagesIn(answer)])
       await addNote(page.slug, { id: newNoteId(), title: (r.title ?? '').trim() || question.slice(0, 60), body, ai: true, at: Date.now() }, tr('Mere notes', 'My notes'))
       setNoted((n) => ({ ...n, [i]: 'added' }))
     } catch (e) {

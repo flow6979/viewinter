@@ -1759,6 +1759,8 @@ a.btn { text-decoration: none; }
 
 /* ---- Agentic AI pages: animated diagrams (diagramPlayer.ts) ---- */
 .mermaid-wrap { position: relative; }
+.mermaid-wrap.playable { cursor: pointer; }
+.mermaid-wrap.playable:hover .dp-toggle { opacity: 1; color: var(--ink); border-color: var(--accent); }
 .mermaid-wrap .mermaid-box { margin: 1em 0; }
 .dp-toggle { position: absolute; top: 8px; right: 8px; width: 30px; height: 26px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--muted); font: 600 0.7rem var(--f-mono); cursor: pointer; opacity: 0.75; }
 .dp-toggle:hover { opacity: 1; color: var(--ink); }
