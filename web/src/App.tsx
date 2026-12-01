@@ -20,6 +20,7 @@ import { InterviewRoom } from './interview/InterviewRoom'
 import type { RoundType } from './interview/prompts'
 import { PracticeList, ProblemView } from './dsa/PracticeView'
 import { Planner } from './components/Planner'
+import { Cockpit } from './components/Cockpit'
 import { NotesPanel } from './components/NotesPanel'
 import { ChatPanel } from './components/ChatPanel'
 import { AuthModal } from './components/AuthModal'
@@ -60,6 +61,7 @@ function useRoute() {
   if (parts[0] === 'list' && parts[1]) return { view: 'sharedList' as const, slug: 'lists', shareId: parts[1] }
   if (parts[0] === 'resume') return { view: 'resume' as const, slug: 'resume' }
   if (parts[0] === 'plan') return { view: 'plan' as const, slug: 'plan' }
+  if (parts[0] === 'cockpit') return { view: 'cockpit' as const, slug: 'cockpit' }
   if (parts[0] === 'agents') {
     const p = `/${parts.join('/')}`
     return { view: 'agents' as const, slug: agentPageFor(p).slug, path: p }
@@ -130,7 +132,7 @@ export function App() {
   useEffect(() => writeLocal('hld.mode', readMode), [readMode])
 
   useEffect(() => {
-    document.title = page ? `${localize(page, lang).title} · Viewinter` : view === 'quiz' ? 'Quiz · Viewinter' : view === 'plan' ? 'Plan · Viewinter' : view === 'resume' ? 'Resume · Viewinter' : view === 'lists' ? 'My lists · Viewinter' : view === 'notes' ? 'My notes · Viewinter' : view === 'sharedList' ? 'Shared list · Viewinter' : view === 'practice' ? 'Practice · Viewinter' : view === 'company' ? 'Company prep · Viewinter' : view === 'about' ? 'About · Viewinter' : view === 'stats' ? 'Stats · Viewinter' : view.startsWith('interview') ? 'Mock interview · Viewinter' : 'Viewinter'
+    document.title = page ? `${localize(page, lang).title} · Viewinter` : view === 'quiz' ? 'Quiz · Viewinter' : view === 'plan' ? 'Plan · Viewinter' : view === 'cockpit' ? 'Day-of cockpit · Viewinter' : view === 'resume' ? 'Resume · Viewinter' : view === 'lists' ? 'My lists · Viewinter' : view === 'notes' ? 'My notes · Viewinter' : view === 'sharedList' ? 'Shared list · Viewinter' : view === 'practice' ? 'Practice · Viewinter' : view === 'company' ? 'Company prep · Viewinter' : view === 'about' ? 'About · Viewinter' : view === 'stats' ? 'Stats · Viewinter' : view.startsWith('interview') ? 'Mock interview · Viewinter' : 'Viewinter'
   }, [page, view, lang])
 
   // A new page starts at the top; switching language keeps the reader's place (see i18n.tsx)
@@ -269,6 +271,7 @@ export function App() {
           <ErrorBoundary resetKey={slug}>
           {view === 'home' && <Dashboard />}
           {view === 'plan' && <Planner />}
+          {view === 'cockpit' && <Cockpit />}
           {view === 'quiz' && <Quiz hasKey={hasKey} onOpenSettings={() => setShowSettings(true)} />}
           {view === 'lists' && <Lists />}
           {view === 'notes' && <MyNotes onLogin={() => setShowAuth(true)} />}

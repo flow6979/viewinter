@@ -53,6 +53,7 @@ export function Dashboard() {
     ['target', tr('Company prep', 'Company prep'), tr('Asli sawal, web se', 'Real questions, from the web'), href('company')],
     ['quiz', 'Quiz', tr('Har subject ke MCQs', 'MCQs, every subject'), href('quiz')],
     ['plan', tr('Mera plan', 'My plan'), tr('Day-by-day', 'Day by day'), href('plan')],
+    ['bolt', tr('Day-of cockpit', 'Day-of cockpit'), tr('Last-minute revision', 'Last-minute revision'), href('cockpit')],
     ['list', tr('Meri lists', 'My lists'), tr('Revise sets', 'Revise sets'), href('lists')],
     ['file', 'Resume', tr('Sawal + score', 'Questions + score'), href('resume')],
   ]
