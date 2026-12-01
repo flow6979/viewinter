@@ -54,10 +54,13 @@ flowchart LR
   L -- "replication log" --> F2
 ```
 
-- Saare writes leader pe, reads followers pe bhi. Read-heavy systems ke liye perfect.
-- **Sync replication:** leader tab tak wait kare jab tak follower ack na de. Data loss nahi, par slow. 
-- **Async replication:** leader turant ack. Fast, par leader mare to last kuch writes jaa sakte hain.
-- Common middle: **semi-sync**, ek follower sync, baaki async.
+Saare writes leader pe, reads followers pe bhi. Read-heavy systems ke liye perfect.
+
+| Mode | Leader kab ack kare | Trade-off |
+|---|---|---|
+| **Sync** | Follower ack ke baad | Data loss nahi, par slow |
+| **Async** | Turant | Fast, par leader mare to last kuch writes jaa sakte hain |
+| **Semi-sync** | Ek follower ack ke baad | Common middle: ek follower sync, baaki async |
 
 ### Multi-leader
 

@@ -62,10 +62,12 @@ askedAt: [Google, Amazon, Microsoft, Meta, Atlassian]
 
 ## Step 4: Core entities
 
-- **URL record**: url, url_hash, domain, priority, last_crawled_at, next_crawl_at, status, depth
-- **Page**: url_hash, s3_path, content_hash, simhash, http_status, fetched_at
-- **Domain**: domain, robots_rules, crawl_delay, last_fetch_at, ip
-- **Frontier item**: url, priority, domain (queue me)
+| Entity | Key fields |
+|---|---|
+| URL record | url, url_hash, domain, priority, last_crawled_at, next_crawl_at, status, depth |
+| Page | url_hash, s3_path, content_hash, simhash, http_status, fetched_at |
+| Domain | domain, robots_rules, crawl_delay, last_fetch_at, ip |
+| Frontier item | url, priority, domain (queue me) |
 
 ## Step 5: APIs
 

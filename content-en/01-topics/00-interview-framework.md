@@ -58,12 +58,12 @@ Keep ~5 min aside for intro and buffer. Do **estimation** only where a number ch
 
 - "Before I start the design, I'd like to ask a few questions."
 - "I'm assuming read:write is ~100:1. Is that fine?"
-- "There are two options: A and B. A gives this, B gives that. Here I'll pick A because... and what we sacrifice is X."
+- "There are two options, A and B. Here I'll pick A because... and what we sacrifice is X."
 - "This is a single point of failure. I'll handle it with replicas."
 
 ## How to handle "I don't know"
 
-- Don't lie. Say: "I don't know the exact internals, but from first principles..." and reason it out.
+- Don't lie. Say "I don't know the exact internals, but from first principles..." and reason it out.
 - If you don't know a tool's name, describe the concept: "I need a partitioned, replayable append-only log, like Kafka."
 - If you get stuck, simplify: "Let me first think on a single server, then distribute."
 

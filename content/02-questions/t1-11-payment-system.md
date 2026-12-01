@@ -60,13 +60,15 @@ askedAt: [Stripe, Amazon, Razorpay, PhonePe, Paytm, Uber]
 
 ## Step 4: Core entities
 
-- **Merchant**: id, api_keys, webhook_url, settlement account
-- **PaymentIntent**: id, merchant_id, amount, currency, order_id, status, idempotency_key
-- **PaymentAttempt**: id, intent_id, method, psp, psp_reference, status (ek intent ke multiple attempts)
-- **LedgerEntry**: id, txn_id, account_id, debit/credit, amount, created_at (immutable)
-- **Account** (ledger): customer_receivable, merchant_payable, psp_clearing, fees
-- **Refund**: id, intent_id, amount, status
-- **IdempotencyRecord**: key, merchant_id, request_hash, response, status
+| Entity | Key fields |
+|---|---|
+| Merchant | id, api_keys, webhook_url, settlement account |
+| PaymentIntent | id, merchant_id, amount, currency, order_id, status, idempotency_key |
+| PaymentAttempt | id, intent_id, method, psp, psp_reference, status (ek intent ke multiple attempts) |
+| LedgerEntry | id, txn_id, account_id, debit/credit, amount, created_at (immutable) |
+| Account (ledger) | customer_receivable, merchant_payable, psp_clearing, fees |
+| Refund | id, intent_id, amount, status |
+| IdempotencyRecord | key, merchant_id, request_hash, response, status |
 
 ## Step 5: APIs
 

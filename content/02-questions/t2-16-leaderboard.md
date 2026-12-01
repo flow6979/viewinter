@@ -31,10 +31,10 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 ## Step 2: Requirements
 
 **Functional**
-1. Users should be able to game event pe apna score badhta dekhein (system increment kare)
-2. Users should be able to board ka top N (jaise 100) dekhein
-3. Users should be able to apna rank aur aas paas ke users dekhein
-4. Users should be able to daily, weekly, per-contest boards dekhein (purane archive)
+1. Game event pe apna score badhta dikhe (system increment kare)
+2. Board ka top N (jaise 100) dikhe
+3. Apna rank aur aas paas ke users dikhein
+4. Daily, weekly, per-contest boards dikhein (purane archive)
 
 **Out of scope:** scoring rules, friends leaderboard, prize payout, anti-cheat ML.
 
@@ -57,9 +57,11 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 
 ## Step 4: Core entities
 
-- **Board**: id (`contest:123`, `global:daily:2026-10-03`), type, start_at, end_at
-- **ScoreEvent**: event_id, user_id, board_id, delta, ts
-- **UserScore**: board_id, user_id, score, updated_at (DB me durable copy)
+| Entity | Key fields |
+|---|---|
+| Board | id (`contest:123`, `global:daily:2026-10-03`), type, start_at, end_at |
+| ScoreEvent | event_id, user_id, board_id, delta, ts |
+| UserScore | board_id, user_id, score, updated_at (DB me durable copy) |
 
 ## Step 5: APIs
 

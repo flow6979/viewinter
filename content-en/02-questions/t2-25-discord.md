@@ -60,12 +60,14 @@ askedAt: [Discord, Slack, Microsoft, Atlassian, Amazon, Meta]
 
 ## Step 4: Core entities
 
-- **Guild (server)**: id, name, owner_id, member_count
-- **Channel**: id, guild_id, type (`TEXT`, `VOICE`), name, permission_overwrites
-- **Member**: guild_id, user_id, role_ids, joined_at
-- **Role**: id, guild_id, permissions (bitmask), position
-- **Message**: channel_id, bucket, message_id (Snowflake), author_id, content, mentions, attachments
-- **ReadState**: user_id, channel_id, last_read_message_id, mention_count
+| Entity | Key fields |
+|---|---|
+| Guild (server) | id, name, owner_id, member_count |
+| Channel | id, guild_id, type (`TEXT`, `VOICE`), name, permission_overwrites |
+| Member | guild_id, user_id, role_ids, joined_at |
+| Role | id, guild_id, permissions (bitmask), position |
+| Message | channel_id, bucket, message_id (Snowflake), author_id, content, mentions, attachments |
+| ReadState | user_id, channel_id, last_read_message_id, mention_count |
 
 ## Step 5: APIs
 

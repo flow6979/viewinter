@@ -61,13 +61,15 @@ askedAt: [Meta, Amazon, Google, Microsoft, ShareChat]
 
 ## Step 4: Core entities
 
-- **User**: id, username, profile_pic_url, follower_count, is_celebrity
-- **Post**: id, user_id, caption, media_keys, status (`UPLOADING`, `PROCESSING`, `LIVE`), created_at
-- **Follow**: follower_id, followee_id, created_at
-- **Like**: post_id, user_id, created_at
-- **Comment**: id, post_id, user_id, text, created_at
-- **Story**: id, user_id, media_key, created_at, expires_at
-- **FeedItem**: user_id → list of post_ids (precomputed)
+| Entity | Key fields |
+|---|---|
+| User | id, username, profile_pic_url, follower_count, is_celebrity |
+| Post | id, user_id, caption, media_keys, status (`UPLOADING`/`PROCESSING`/`LIVE`), created_at |
+| Follow | follower_id, followee_id, created_at |
+| Like | post_id, user_id, created_at |
+| Comment | id, post_id, user_id, text, created_at |
+| Story | id, user_id, media_key, created_at, expires_at |
+| FeedItem | user_id → list of post_ids (precomputed) |
 
 ## Step 5: APIs
 

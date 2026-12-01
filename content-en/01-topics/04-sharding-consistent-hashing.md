@@ -16,8 +16,8 @@ usedIn: [t1-01-url-shortener, t1-03-news-feed, t1-04-whatsapp-chat, t1-06-uber, 
 ## Why shard
 
 - **Storage:** the data is bigger than one machine's disk (10 TB+).
-- **Write throughput:** replicas scale reads, not writes. Writes still go to one leader.
-- Try these first: vertical scale, read replicas, cache, archiving old data. Sharding is the last option because it adds a lot of complexity.
+- **Write throughput:** replicas scale reads only; writes still go to one leader.
+- Try these first: vertical scale, read replicas, cache, archive old data. Sharding is the last option, it adds a lot of complexity.
 
 ## 3 ways to shard
 

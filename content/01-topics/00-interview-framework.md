@@ -58,12 +58,12 @@ Intro aur buffer ke ~5 min alag rakho. **Estimation** sirf wahan jahan number de
 
 - "Design se pehle kuch sawal poochhna chahunga."
 - "Read:write ~100:1 maan raha hoon. Theek hai?"
-- "Do options hain: A aur B. A ka fayda ye, B ka ye. Yahan A, kyunki... aur isme hum X sacrifice kar rahe hain."
+- "Do options hain, A aur B. Yahan A, kyunki... aur isme X sacrifice kar rahe hain."
 - "Ye single point of failure hai. Replicas se handle karunga."
 
 ## "I don't know" kaise handle karo
 
-- Jhooth mat bolo. Bolo: "Exact internal nahi pata, par first principles se..." aur reasoning karo.
+- Jhooth mat bolo. "Exact internal nahi pata, par first principles se..." bolo aur reason karo.
 - Tool ka naam nahi pata to concept bolo: "Partitioned, replayable append-only log chahiye, jaise Kafka."
 - Atak gaye to simplify: "Pehle single server pe sochta hoon, phir distribute."
 

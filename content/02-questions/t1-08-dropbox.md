@@ -57,12 +57,14 @@ askedAt: [Dropbox, Google, Microsoft, Amazon, Atlassian]
 
 ## Step 4: Core entities
 
-- **User**: id, email, quota_used
-- **File**: id, owner_id, parent_folder_id, name, is_folder, latest_version, deleted
-- **FileVersion**: file_id, version, chunk_hashes (ordered list), size, created_by_device, created_at
-- **Chunk**: hash (SHA-256), s3_key, size, ref_count
-- **Device**: id, user_id, last_cursor (kahan tak sync hua)
-- **Share/ACL**: file_id, user_id, role (`VIEWER`, `EDITOR`)
+| Entity | Key fields |
+|---|---|
+| User | id, email, quota_used |
+| File | id, owner_id, parent_folder_id, name, is_folder, latest_version, deleted |
+| FileVersion | file_id, version, chunk_hashes (ordered list), size, created_by_device, created_at |
+| Chunk | hash (SHA-256), s3_key, size, ref_count |
+| Device | id, user_id, last_cursor (kahan tak sync hua) |
+| Share/ACL | file_id, user_id, role (`VIEWER`/`EDITOR`) |
 
 ## Step 5: APIs
 

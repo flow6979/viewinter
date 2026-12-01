@@ -75,7 +75,7 @@ sequenceDiagram
 
 ## Paxos (ek paragraph)
 
-Paxos Raft se pehle ka (Lamport) algorithm hai. Proposers ek numbered proposal bhejte hain, acceptors majority se promise karte hain ki purane numbers accept nahi karenge, phir value accept hoti hai. Ye ek single value pe agree karta hai, aur log ke liye **Multi-Paxos** chahiye. Correct aur proven hai, par samajhna aur implement karna mushkil. Isliye Raft "understandable consensus" ke liye bana. Google Chubby aur Spanner Paxos use karte hain. Interview me Raft explain karo, aur bolo "Paxos same guarantees deta hai".
+Paxos Raft se pehle ka (Lamport) algorithm hai. Proposers numbered proposal bhejte hain, majority acceptors promise karte hain ki purane numbers accept nahi karenge, phir value accept hoti hai. Ye ek single value pe agree karta hai; log ke liye **Multi-Paxos** chahiye. Correct aur proven, par samajhna aur implement karna mushkil — isliye Raft "understandable consensus" ke liye bana. Google Chubby aur Spanner Paxos use karte hain. Interview me Raft explain karo aur bolo "Paxos same guarantees deta hai".
 
 ## ZooKeeper / etcd: consensus as a service
 

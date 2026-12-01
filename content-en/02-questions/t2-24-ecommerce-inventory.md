@@ -60,12 +60,14 @@ askedAt: [Amazon, Flipkart, Walmart, Myntra, Meesho, Shopify]
 
 ## Step 4: Core entities
 
-- **Product / SKU**: sku_id, title, attributes, price, seller_id
-- **Inventory**: sku_id, warehouse_id, total, reserved, version
-- **Reservation**: id, order_id, sku_id, warehouse_id, qty, status (`HELD`, `CONFIRMED`, `RELEASED`), expires_at
-- **Cart**: user_id, items[{sku_id, qty}]
-- **Order**: id, user_id, items, amount, status, idempotency_key
-- **Shipment**: id, order_id, warehouse_id, status, tracking_id
+| Entity | Key fields |
+|---|---|
+| Product / SKU | sku_id, title, attributes, price, seller_id |
+| Inventory | sku_id, warehouse_id, total, reserved, version |
+| Reservation | id, order_id, sku_id, warehouse_id, qty, status (HELD/CONFIRMED/RELEASED), expires_at |
+| Cart | user_id, items[{sku_id, qty}] |
+| Order | id, user_id, items, amount, status, idempotency_key |
+| Shipment | id, order_id, warehouse_id, status, tracking_id |
 
 `available = total - reserved`, not a separate column.
 

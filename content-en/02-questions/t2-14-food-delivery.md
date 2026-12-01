@@ -57,11 +57,13 @@ askedAt: [Swiggy, Zomato, Uber, DoorDash, Amazon, Flipkart]
 
 ## Step 4: Core entities
 
-- **Restaurant**: id, name, lat, lng, geohash, cuisines, is_open, rating
-- **MenuItem**: id, restaurant_id, name, price, in_stock
-- **Cart**: user_id, restaurant_id, items (in Redis, temporary)
-- **Order**: id, user_id, restaurant_id, partner_id, items, amount, status, idempotency_key
-- **DeliveryPartner**: id, status (`OFFLINE`, `AVAILABLE`, `BUSY`), current_lat, current_lng
+| Entity | Key fields |
+|---|---|
+| Restaurant | id, name, lat, lng, geohash, cuisines, is_open, rating |
+| MenuItem | id, restaurant_id, name, price, in_stock |
+| Cart | user_id, restaurant_id, items (in Redis, temporary) |
+| Order | id, user_id, restaurant_id, partner_id, items, amount, status, idempotency_key |
+| DeliveryPartner | id, status (`OFFLINE`/`AVAILABLE`/`BUSY`), current_lat, current_lng |
 
 ## Step 5: APIs
 

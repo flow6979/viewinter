@@ -57,9 +57,11 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 
 ## Step 4: Core entities
 
-- **Board**: id (`contest:123`, `global:daily:2026-10-03`), type, start_at, end_at
-- **ScoreEvent**: event_id, user_id, board_id, delta, ts
-- **UserScore**: board_id, user_id, score, updated_at (durable copy in the DB)
+| Entity | Key fields |
+|---|---|
+| Board | id (`contest:123`, `global:daily:2026-10-03`), type, start_at, end_at |
+| ScoreEvent | event_id, user_id, board_id, delta, ts |
+| UserScore | board_id, user_id, score, updated_at (durable copy in the DB) |
 
 ## Step 5: APIs
 

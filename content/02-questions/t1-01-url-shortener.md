@@ -61,9 +61,11 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, Paytm]
 
 ## Step 4: Core entities
 
-- **URL mapping**: short_code, long_url, user_id, created_at, expires_at
-- **User** (optional): id, api_key, plan
-- **Click event**: short_code, timestamp, ip/country, user_agent, referrer
+| Entity | Key fields |
+|---|---|
+| URL mapping | short_code, long_url, user_id, created_at, expires_at |
+| User (optional) | id, api_key, plan |
+| Click event | short_code, timestamp, ip/country, user_agent, referrer |
 
 ## Step 5: APIs
 

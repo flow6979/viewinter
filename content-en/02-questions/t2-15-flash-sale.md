@@ -57,10 +57,12 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 
 ## Step 4: Core entities
 
-- **Sale**: id, product_id, start_at, end_at, total_stock, per_user_limit
-- **Inventory** (Redis): `stock:{saleId}` counter
-- **Reservation**: id, sale_id, user_id, status (`RESERVED`, `PAID`, `EXPIRED`), expires_at
-- **Order**: id, user_id, sale_id, reservation_id, payment_id, status
+| Entity | Key fields |
+|---|---|
+| Sale | id, product_id, start_at, end_at, total_stock, per_user_limit |
+| Inventory (Redis) | `stock:{saleId}` counter |
+| Reservation | id, sale_id, user_id, status (`RESERVED`/`PAID`/`EXPIRED`), expires_at |
+| Order | id, user_id, sale_id, reservation_id, payment_id, status |
 
 ## Step 5: APIs
 

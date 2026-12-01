@@ -32,10 +32,10 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 ## Step 2: Requirements
 
 **Functional**
-1. Users should be able to job create/update/delete karein: one-time, delayed (`run_at`), cron (`0 2 * * *`)
-2. Users should be able to job due time pe payload ke saath chalti paayein
-3. Users should be able to fail pe retry (backoff), max retries ke baad DLQ paayein
-4. Users should be able to status aur execution history dekhein
+1. Job create/update/delete: one-time, delayed (`run_at`), cron (`0 2 * * *`)
+2. Job due time pe payload ke saath chale
+3. Fail pe retry (backoff), max retries ke baad DLQ
+4. Status aur execution history dikhe
 
 **Out of scope:** job DAG/dependencies, job code build/deploy, multi-region active-active.
 
@@ -57,9 +57,11 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 ## Step 4: Core entities
 
-- **Job** (definition): job_id, owner, type (`ONCE`, `CRON`), cron_expr, handler, payload, max_retries, timeout
-- **Execution** (har run): exec_id, job_id, scheduled_at, status (`SCHEDULED`, `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `DEAD`), attempt, lease_owner, lease_expires_at
-- **Worker**: worker_id, capacity, last_heartbeat
+| Entity | Key fields |
+|---|---|
+| Job (definition) | job_id, owner, type (`ONCE`/`CRON`), cron_expr, handler, payload, max_retries, timeout |
+| Execution (har run) | exec_id, job_id, scheduled_at, status (`SCHEDULED`/`QUEUED`/`RUNNING`/`SUCCEEDED`/`FAILED`/`DEAD`), attempt, lease_owner, lease_expires_at |
+| Worker | worker_id, capacity, last_heartbeat |
 
 ## Step 5: APIs
 

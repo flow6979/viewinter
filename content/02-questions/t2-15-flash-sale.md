@@ -31,10 +31,10 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 ## Step 2: Requirements
 
 **Functional**
-1. Users should be able to sale se pehle countdown ke saath product page dekhein
-2. Users should be able to sale start pe "Buy" karke unit reserve karein (max 1)
-3. Users should be able to 10 min me pay karke confirm karein, warna unit pool me wapas
-4. Users should be able to sold out hote hi "Sold out" dekhein
+1. Sale se pehle countdown ke saath product page dikhe
+2. Sale start pe "Buy" karke unit reserve karo (max 1)
+3. 10 min me pay karke confirm, warna unit pool me wapas
+4. Sold out hote hi "Sold out" dikhe
 
 **Out of scope:** catalog, search, recommendations, multi-item cart, returns.
 
@@ -57,10 +57,12 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 
 ## Step 4: Core entities
 
-- **Sale**: id, product_id, start_at, end_at, total_stock, per_user_limit
-- **Inventory** (Redis): `stock:{saleId}` counter
-- **Reservation**: id, sale_id, user_id, status (`RESERVED`, `PAID`, `EXPIRED`), expires_at
-- **Order**: id, user_id, sale_id, reservation_id, payment_id, status
+| Entity | Key fields |
+|---|---|
+| Sale | id, product_id, start_at, end_at, total_stock, per_user_limit |
+| Inventory (Redis) | `stock:{saleId}` counter |
+| Reservation | id, sale_id, user_id, status (`RESERVED`/`PAID`/`EXPIRED`), expires_at |
+| Order | id, user_id, sale_id, reservation_id, payment_id, status |
 
 ## Step 5: APIs
 

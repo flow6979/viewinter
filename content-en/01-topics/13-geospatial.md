@@ -19,7 +19,7 @@ WHERE lat BETWEEN 12.90 AND 12.94
   AND lng BETWEEN 77.58 AND 77.62;
 ```
 
-- A B-tree index works well on **only one dimension** at a time. The `lat` index gives a thin horizontal strip (everyone in the world at that latitude), then you filter by `lng`. Lots of rows get scanned.
+- A B-tree index works well on **only one dimension**. The `lat` index gives a thin horizontal strip (everyone in the world at that latitude), then you filter by `lng`. Lots of rows get scanned.
 - A composite `(lat, lng)` index does not help either, because the first column has a range.
 - Solution: **map 2D to 1D** (geohash) or **split space into a tree** (quadtree).
 

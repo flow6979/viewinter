@@ -30,10 +30,10 @@ askedAt: [Google, Meta, Amazon, InMobi, Flipkart, Uber]
 ## Step 2: Requirements
 
 **Functional**
-1. Users should be able to ad click karke advertiser URL pe redirect hon (click record ho)
-2. Advertisers should be able to ad ke clicks per minute query karein (last 1 hour, ya hour/day rollup)
-3. Advertisers should be able to campaign, country, device se filter karein
-4. Advertisers should be able to campaign ke top N ads (last 1 hour) dekhein
+1. Ad click pe advertiser URL pe redirect ho (click record ho)
+2. Advertiser ad ke clicks per minute query kare (last 1 hour, ya hour/day rollup)
+3. Advertiser campaign, country, device se filter kare
+4. Advertiser campaign ke top N ads (last 1 hour) dekhe
 
 **Out of scope:** impressions/CTR, ML fraud (basic `click_id` dedup in scope), ad serving/auction, invoice UI.
 
@@ -55,9 +55,11 @@ askedAt: [Google, Meta, Amazon, InMobi, Flipkart, Uber]
 
 ## Step 4: Core entities
 
-- **ClickEvent**: click_id (unique, impression time pe generated), ad_id, campaign_id, user_id, ip, country, device, ts
-- **AdAggregate**: ad_id, minute_bucket, country, device, click_count
-- **Ad**: ad_id, campaign_id, advertiser_id, target_url
+| Entity | Key fields |
+|---|---|
+| ClickEvent | click_id (unique, impression time pe generated), ad_id, campaign_id, user_id, ip, country, device, ts |
+| AdAggregate | ad_id, minute_bucket, country, device, click_count |
+| Ad | ad_id, campaign_id, advertiser_id, target_url |
 
 ## Step 5: APIs
 

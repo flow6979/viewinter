@@ -52,8 +52,8 @@ flowchart LR
   U["Search API"] --> ES
 ```
 
-- **Index** = a collection (like a table). An index is split into **shards** (primary shards). Each shard is a Lucene index.
-- **Replicas:** a copy of each shard on another node. Read throughput goes up and data stays safe if a node fails.
+- **Index** = a collection (like a table), split into **primary shards**. Each shard is a Lucene index.
+- **Replicas:** a copy of each shard on another node. Read throughput goes up, and data stays safe if a node fails.
 - A query goes to all shards in parallel (scatter-gather), and the results are merged.
 - Changing the number of primary shards later is hard (reindex). Think it through at the start, ~10–50 GB per shard.
 - **Near real-time:** a new document becomes searchable in ~1 sec (refresh interval).

@@ -30,13 +30,15 @@ Kafka dono kaam karta hai: consumer group ke andar queue jaisa, alag groups ke b
 
 ## Kafka basics
 
-- **Topic:** category of events (`orders`, `clicks`).
-- **Partition:** topic ke tukde. Har partition ek ordered append-only log. Parallelism ki unit.
-- **Offset:** partition me message ka number. Consumer batata hai "maine offset 1042 tak padh liya".
-- **Key:** `hash(key) % partitions` se partition decide. Same key → same partition → **order guaranteed**.
-- **Consumer group:** ek group me har partition sirf ek consumer ko milta hai. Alag groups same data independently padhte hain.
-- **Retention:** messages 7 din (configurable) tak rehte hain, padhne ke baad bhi. Replay possible.
-- **Replication:** har partition ki 3 copies brokers pe (leader + followers).
+| Term | Kya hai |
+|---|---|
+| **Topic** | Events ki category (`orders`, `clicks`) |
+| **Partition** | Topic ka tukda, ek ordered append-only log. Parallelism ki unit |
+| **Offset** | Partition me message ka number. Consumer batata hai "offset 1042 tak padh liya" |
+| **Key** | `hash(key) % partitions` se partition decide. Same key → same partition → **order guaranteed** |
+| **Consumer group** | Ek group me har partition sirf ek consumer ko. Alag groups same data independently padhte hain |
+| **Retention** | Messages 7 din (configurable) tak rehte hain, padhne ke baad bhi. Replay possible |
+| **Replication** | Har partition ki 3 copies brokers pe (leader + followers) |
 
 ```mermaid
 flowchart LR
@@ -93,9 +95,9 @@ Interview me: "At-least-once + idempotent consumer (dedupe by `event_id`)". Dekh
 
 ## Back-pressure
 
-Consumer slow hai aur queue badhti ja rahi hai (consumer lag).
-- **Monitor consumer lag**, us pe alert aur autoscale (partitions tak).
-- Producer side: rate limit, ya `429` return karo.
+Consumer slow hai, queue badhti ja rahi (consumer lag).
+- **Consumer lag monitor** karo, alert + autoscale (partitions tak).
+- Producer side: rate limit ya `429`.
 - Low-priority kaam drop/sample karo (analytics), critical (payments) mat chhodo.
 - Queue unbounded mat rakho bina alert ke.
 

@@ -62,7 +62,7 @@ The LB itself must not become a SPOF: use an **active-passive pair** or a manage
 
 ## Stateless services and session handling
 
-Stateless means: the server keeps no user data in its own memory. Any request can go to any server.
+Stateless means the server keeps no user data in its own memory. Any request can go to any server.
 
 | Session option | How | Problem |
 |---|---|---|

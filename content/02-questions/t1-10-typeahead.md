@@ -58,11 +58,13 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 ## Step 4: Core entities
 
-- **Query log**: query_text, user_id, timestamp, region
-- **Query stats**: query_text, count, last_seen (aggregated)
-- **Prefix entry**: prefix → list of (query, score), max K
-- **Blocklist**: offensive terms / patterns
-- **User history** (optional): user_id → recent queries
+| Entity | Key fields |
+|---|---|
+| Query log | query_text, user_id, timestamp, region |
+| Query stats | query_text, count, last_seen (aggregated) |
+| Prefix entry | prefix → list of (query, score), max K |
+| Blocklist | offensive terms / patterns |
+| User history (optional) | user_id → recent queries |
 
 ## Step 5: APIs
 

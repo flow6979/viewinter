@@ -57,10 +57,12 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 
 ## Step 4: Core entities
 
-- **Key / Value**: key, value bytes, version (vector clock ya timestamp), TTL, tombstone flag
-- **Node**: node_id, address, tokens (vnodes), status (UP, DOWN, JOINING)
-- **Ring**: token → node mapping, sabke paas same copy (gossip se)
-- **Hint**: target_node, key, value, version (jab replica down ho)
+| Entity | Key fields |
+|---|---|
+| Key / Value | key, value bytes, version (vector clock ya timestamp), TTL, tombstone flag |
+| Node | node_id, address, tokens (vnodes), status (UP/DOWN/JOINING) |
+| Ring | token → node mapping, sabke paas same copy (gossip se) |
+| Hint | target_node, key, value, version (jab replica down ho) |
 
 ## Step 5: APIs
 

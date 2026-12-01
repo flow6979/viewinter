@@ -55,9 +55,11 @@ askedAt: [Google, Meta, Amazon, InMobi, Flipkart, Uber]
 
 ## Step 4: Core entities
 
-- **ClickEvent**: click_id (unique, generated at impression time), ad_id, campaign_id, user_id, ip, country, device, ts
-- **AdAggregate**: ad_id, minute_bucket, country, device, click_count
-- **Ad**: ad_id, campaign_id, advertiser_id, target_url
+| Entity | Key fields |
+|---|---|
+| ClickEvent | click_id (unique, generated at impression time), ad_id, campaign_id, user_id, ip, country, device, ts |
+| AdAggregate | ad_id, minute_bucket, country, device, click_count |
+| Ad | ad_id, campaign_id, advertiser_id, target_url |
 
 ## Step 5: APIs
 

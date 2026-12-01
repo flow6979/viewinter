@@ -58,11 +58,13 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 ## Step 4: Core entities
 
-- **Query log**: query_text, user_id, timestamp, region
-- **Query stats**: query_text, count, last_seen (aggregated)
-- **Prefix entry**: prefix → list of (query, score), max K
-- **Blocklist**: offensive terms / patterns
-- **User history** (optional): user_id → recent queries
+| Entity | Key fields |
+|---|---|
+| Query log | query_text, user_id, timestamp, region |
+| Query stats | query_text, count, last_seen (aggregated) |
+| Prefix entry | prefix → list of (query, score), max K |
+| Blocklist | offensive terms / patterns |
+| User history (optional) | user_id → recent queries |
 
 ## Step 5: APIs
 
@@ -72,7 +74,6 @@ GET /suggest?q=ipl%20sc&limit=10&lang=en     → ["ipl score", "ipl schedule", .
 
 POST /log/search  {query, userId, ts}         → 202 Accepted (async, fire-and-forget)
 ```
-
 
 > **Say:** "Suggest is a cacheable GET (browser + CDN); logging is a separate async endpoint."
 
@@ -99,7 +100,6 @@ flowchart LR
   SP --> BU
   BU --> RC
 ```
-
 
 **Why each component:**
 - **Client debounce + cache:** 150ms debounce + local cache, otherwise ~1.5x QPS.
@@ -135,7 +135,6 @@ sequenceDiagram
   CDN-->>CL: suggestions
 ```
 
-
 **Rebuild flow:** Kafka → S3 → Spark daily → Builder top 10 per prefix → versioned keys (`v42:prefix:ipl`) → pointer flip `current_version = 42`. Atomic.
 
 ## Step 8: Data model & DB choice
@@ -148,7 +147,6 @@ Redis / KV:
 query_stats (Spark output, Parquet on S3):
   query_text, count_7d_decayed, last_seen, region
 ```
-
 
 - **Read store:** Redis cluster (bigger than RAM → DynamoDB / Cassandra). Key → value, no joins.
 - **Raw logs:** S3 (cheap, batch).

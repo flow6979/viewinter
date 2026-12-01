@@ -62,7 +62,7 @@ LB khud SPOF na bane: **active-passive pair** ya managed LB (ALB) lo. Health che
 
 ## Stateless services aur session handling
 
-Stateless matlab: server apni memory me user ka koi data nahi rakhta. Koi bhi request kisi bhi server pe jaa sakti hai.
+Stateless matlab server apni memory me user ka data nahi rakhta. Koi bhi request kisi bhi server pe jaa sakti hai.
 
 | Session option | Kaise | Problem |
 |---|---|---|

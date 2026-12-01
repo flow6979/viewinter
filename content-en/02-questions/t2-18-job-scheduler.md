@@ -57,9 +57,11 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 ## Step 4: Core entities
 
-- **Job** (definition): job_id, owner, type (`ONCE`, `CRON`), cron_expr, handler, payload, max_retries, timeout
-- **Execution** (each run): exec_id, job_id, scheduled_at, status (`SCHEDULED`, `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `DEAD`), attempt, lease_owner, lease_expires_at
-- **Worker**: worker_id, capacity, last_heartbeat
+| Entity | Key fields |
+|---|---|
+| Job (definition) | job_id, owner, type (`ONCE`/`CRON`), cron_expr, handler, payload, max_retries, timeout |
+| Execution (each run) | exec_id, job_id, scheduled_at, status (`SCHEDULED`/`QUEUED`/`RUNNING`/`SUCCEEDED`/`FAILED`/`DEAD`), attempt, lease_owner, lease_expires_at |
+| Worker | worker_id, capacity, last_heartbeat |
 
 ## Step 5: APIs
 

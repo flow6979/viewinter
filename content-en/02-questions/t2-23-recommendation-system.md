@@ -59,12 +59,14 @@ askedAt: [Netflix, Spotify, Google, Meta, Amazon, Flipkart]
 
 ## Step 4: Core entities
 
-- **User**: id, country, language, signup_time
-- **Item**: id (video/song), title, tags, genre, creator_id, duration, upload_time
-- **Event**: user_id, item_id, type (`PLAY`, `SKIP`, `LIKE`, `WATCH_PROGRESS`), watch_ms, timestamp, context (device, surface)
-- **Embedding**: entity_id, vector (128 floats), model_version
-- **Recommendation list**: user_id, item_ids[], scores[], model_version, generated_at
-- **Experiment**: id, variants, traffic_split
+| Entity | Key fields |
+|---|---|
+| User | id, country, language, signup_time |
+| Item | id (video/song), title, tags, genre, creator_id, duration, upload_time |
+| Event | user_id, item_id, type (PLAY/SKIP/LIKE/WATCH_PROGRESS), watch_ms, timestamp, context (device, surface) |
+| Embedding | entity_id, vector (128 floats), model_version |
+| Recommendation list | user_id, item_ids[], scores[], model_version, generated_at |
+| Experiment | id, variants, traffic_split |
 
 ## Step 5: APIs
 

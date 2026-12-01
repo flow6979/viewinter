@@ -57,9 +57,11 @@ askedAt: [Google, Amazon, Stripe, Microsoft, Uber, Razorpay]
 
 ## Step 4: Core entities
 
-- **Rule**: id, match (endpoint, method, client tier), key_type (user/ip/api_key), capacity, refill_rate, window
-- **Bucket state** (Redis): key = `rl:{rule_id}:{client_id}`, fields `tokens`, `last_refill_ts`
-- **Client identity**: user_id / api_key / IP (from gateway auth)
+| Entity | Key fields |
+|---|---|
+| Rule | id, match (endpoint, method, client tier), key_type (user/ip/api_key), capacity, refill_rate, window |
+| Bucket state (Redis) | key `rl:{rule_id}:{client_id}`, fields `tokens`, `last_refill_ts` |
+| Client identity | user_id / api_key / IP (from gateway auth) |
 
 ## Step 5: APIs
 

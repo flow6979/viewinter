@@ -57,11 +57,13 @@ askedAt: [Uber, Ola, Amazon, Google, Meta, Swiggy]
 
 ## Step 4: Core entities
 
-- **Rider**: id, name, phone, rating
-- **Driver**: id, vehicle, city, status (`OFFLINE`, `AVAILABLE`, `ON_TRIP`), rating
-- **DriverLocation**: driver_id, lat, lng, updated_at (sirf latest, Redis me)
-- **Ride**: id, rider_id, driver_id, pickup, drop, status, fare, surge_multiplier, created_at
-- **FareEstimate**: id, rider_id, pickup, drop, price, expires_at
+| Entity | Key fields |
+|---|---|
+| Rider | id, name, phone, rating |
+| Driver | id, vehicle, city, status (`OFFLINE`, `AVAILABLE`, `ON_TRIP`), rating |
+| DriverLocation | driver_id, lat, lng, updated_at (sirf latest, Redis me) |
+| Ride | id, rider_id, driver_id, pickup, drop, status, fare, surge_multiplier, created_at |
+| FareEstimate | id, rider_id, pickup, drop, price, expires_at |
 
 ## Step 5: APIs
 

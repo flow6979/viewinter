@@ -61,12 +61,14 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 
 ## Step 4: Core entities
 
-- **LogEvent**: timestamp, tenant_id, service, host, level, message, trace_id, attributes (key-value)
-- **Metric point**: name, tags (service, host, region), timestamp, value
-- **Span (trace)**: trace_id, span_id, parent_id, service, duration
-- **Index**: `logs-{tenant}-{yyyy.MM.dd}`, tier (hot/warm/cold)
-- **AlertRule**: id, query, threshold, window, channel
-- **Tenant**: id, daily_quota, retention_days
+| Entity | Key fields |
+|---|---|
+| LogEvent | timestamp, tenant_id, service, host, level, message, trace_id, attributes (key-value) |
+| Metric point | name, tags (service, host, region), timestamp, value |
+| Span (trace) | trace_id, span_id, parent_id, service, duration |
+| Index | `logs-{tenant}-{yyyy.MM.dd}`, tier (hot/warm/cold) |
+| AlertRule | id, query, threshold, window, channel |
+| Tenant | id, daily_quota, retention_days |
 
 ## Step 5: APIs
 

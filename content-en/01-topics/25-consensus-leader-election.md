@@ -75,7 +75,7 @@ sequenceDiagram
 
 ## Paxos (one paragraph)
 
-Paxos is the older algorithm (Lamport), from before Raft. Proposers send a numbered proposal, a majority of acceptors promise not to accept older numbers, and then the value is accepted. It agrees on a single value, and you need **Multi-Paxos** for a log. It is correct and proven, but hard to understand and implement. That is why Raft was built as "understandable consensus". Google Chubby and Spanner use Paxos. In an interview, explain Raft and say "Paxos gives the same guarantees".
+Paxos is the older algorithm (Lamport), from before Raft. Proposers send a numbered proposal, a majority of acceptors promise not to accept older numbers, then the value is accepted. It agrees on a single value; you need **Multi-Paxos** for a log. Correct and proven, but hard to understand and implement — that is why Raft was built as "understandable consensus". Google Chubby and Spanner use Paxos. In an interview, explain Raft and say "Paxos gives the same guarantees".
 
 ## ZooKeeper / etcd: consensus as a service
 

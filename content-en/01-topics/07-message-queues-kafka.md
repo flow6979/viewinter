@@ -30,13 +30,15 @@ Kafka does both: queue-like inside a consumer group, pub/sub-like across differe
 
 ## Kafka basics
 
-- **Topic:** a category of events (`orders`, `clicks`).
-- **Partition:** a piece of a topic. Each partition is an ordered append-only log. The unit of parallelism.
-- **Offset:** the message's number in the partition. The consumer says "I have read up to offset 1042".
-- **Key:** `hash(key) % partitions` decides the partition. Same key → same partition → **order guaranteed**.
-- **Consumer group:** inside a group, each partition goes to only one consumer. Different groups read the same data independently.
-- **Retention:** messages stay for 7 days (configurable), even after they are read. Replay is possible.
-- **Replication:** each partition has 3 copies on brokers (leader + followers).
+| Term | What it is |
+|---|---|
+| **Topic** | A category of events (`orders`, `clicks`) |
+| **Partition** | A piece of a topic, an ordered append-only log. The unit of parallelism |
+| **Offset** | The message's number in the partition. The consumer says "read up to offset 1042" |
+| **Key** | `hash(key) % partitions` decides the partition. Same key → same partition → **order guaranteed** |
+| **Consumer group** | Inside a group, each partition goes to only one consumer. Different groups read the same data independently |
+| **Retention** | Messages stay for 7 days (configurable), even after being read. Replay is possible |
+| **Replication** | Each partition has 3 copies on brokers (leader + followers) |
 
 ```mermaid
 flowchart LR
@@ -93,9 +95,9 @@ In the interview: "At-least-once + idempotent consumer (dedupe by `event_id`)". 
 
 ## Back-pressure
 
-The consumer is slow and the queue keeps growing (consumer lag).
-- **Monitor consumer lag**, alert on it and autoscale (up to the number of partitions).
-- Producer side: rate limit, or return `429`.
+The consumer is slow, the queue keeps growing (consumer lag).
+- **Monitor consumer lag**, alert and autoscale (up to the number of partitions).
+- Producer side: rate limit or return `429`.
 - Drop/sample low-priority work (analytics), never drop critical work (payments).
 - Don't keep an unbounded queue without an alert.
 

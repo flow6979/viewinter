@@ -19,7 +19,7 @@ WHERE lat BETWEEN 12.90 AND 12.94
   AND lng BETWEEN 77.58 AND 77.62;
 ```
 
-- B-tree index ek time pe **ek hi dimension** pe achha kaam karta hai. `lat` index se ek patli horizontal patti milti hai (poori duniya ke us latitude ke log), phir `lng` se filter. Bahut saare rows scan.
+- B-tree index **ek hi dimension** pe achha kaam karta hai. `lat` index ek patli horizontal patti deta hai (poori duniya ke us latitude ke log), phir `lng` se filter. Bahut saare rows scan.
 - Composite `(lat, lng)` bhi madad nahi karta, kyunki pehle column pe range hai.
 - Solution: **2D ko 1D me map karo** (geohash) ya **space ko tree me todo** (quadtree).
 

@@ -58,11 +58,13 @@ askedAt: [Amazon, Meta, Google, Swiggy, Flipkart, Paytm]
 
 ## Step 4: Core entities
 
-- **Notification**: id, user_id, type, channel, priority, template_id, payload, idempotency_key, status, scheduled_at
-- **Template**: id, channel, locale, subject, body (`"Hi {{name}}, order {{orderId}} delivered"`)
-- **UserPreference**: user_id, channel, category (`OTP`, `ORDER`, `PROMO`), enabled, quiet_hours
-- **DeviceToken**: user_id, platform (iOS/Android), token, last_active
-- **DeliveryEvent**: notification_id, status (`QUEUED`, `SENT`, `DELIVERED`, `FAILED`, `OPENED`), provider, timestamp
+| Entity | Key fields |
+|---|---|
+| Notification | id, user_id, type, channel, priority, template_id, payload, idempotency_key, status, scheduled_at |
+| Template | id, channel, locale, subject, body (`"Hi {{name}}, order {{orderId}} delivered"`) |
+| UserPreference | user_id, channel, category (`OTP`/`ORDER`/`PROMO`), enabled, quiet_hours |
+| DeviceToken | user_id, platform (iOS/Android), token, last_active |
+| DeliveryEvent | notification_id, status (`QUEUED`/`SENT`/`DELIVERED`/`FAILED`/`OPENED`), provider, timestamp |
 
 ## Step 5: APIs
 

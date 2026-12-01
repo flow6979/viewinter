@@ -57,11 +57,13 @@ askedAt: [Amazon, Meta, Uber, Flipkart, Microsoft]
 
 ## Step 4: Core entities
 
-- **Event/Movie**: id, name, duration, language
-- **Venue**: id, city, screens
-- **Show**: id, event_id, venue_id, start_time
-- **Seat**: show_id, seat_id, price_tier, status
-- **Booking**: id, user_id, show_id, seat_ids, status (`PENDING`, `CONFIRMED`, `CANCELLED`), payment_id, idempotency_key
+| Entity | Key fields |
+|---|---|
+| Event/Movie | id, name, duration, language |
+| Venue | id, city, screens |
+| Show | id, event_id, venue_id, start_time |
+| Seat | show_id, seat_id, price_tier, status |
+| Booking | id, user_id, show_id, seat_ids, status (`PENDING`, `CONFIRMED`, `CANCELLED`), payment_id, idempotency_key |
 
 ## Step 5: APIs
 

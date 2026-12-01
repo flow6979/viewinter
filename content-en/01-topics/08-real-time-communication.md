@@ -44,9 +44,12 @@ sequenceDiagram
 ## Connection servers (gateway layer)
 
 A WebSocket connection is **stateful**. User X's connection is open on one specific server. So build a separate layer in the architecture:
-- **Connection/Gateway servers:** only hold connections, no business logic. One server holds ~50K–1M connections (depends on tuning).
-- **App/Chat service:** stateless, the business logic lives here.
-- **Session registry (Redis):** `user:X → gateway-7`. Set on connect, delete on disconnect, with a TTL.
+
+| Layer | Role |
+|---|---|
+| **Connection/Gateway servers** | Only hold connections, no business logic. One server holds ~50K–1M connections (depends on tuning) |
+| **App/Chat service** | Stateless, the business logic lives here |
+| **Session registry (Redis)** | `user:X → gateway-7`. Set on connect, delete on disconnect, with a TTL |
 
 ## How a message reaches the right server
 

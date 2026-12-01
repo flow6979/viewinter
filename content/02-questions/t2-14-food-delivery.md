@@ -31,10 +31,10 @@ askedAt: [Swiggy, Zomato, Uber, DoorDash, Amazon, Flipkart]
 ## Step 2: Requirements
 
 **Functional**
-1. Users should be able to nearby open restaurants search karein (cuisine, dish, rating)
-2. Users should be able to menu se cart banayein, order karein, pay karein
-3. Users should be able to restaurant accept pe nearby free partner paayein
-4. Users should be able to partner live map pe ETA ke saath dekhein + status push
+1. Nearby open restaurants search (cuisine, dish, rating)
+2. Menu se cart banao, order karo, pay karo
+3. Restaurant accept kare to nearby free partner mile
+4. Partner live map pe ETA ke saath dikhe + status push
 
 **Out of scope:** ratings/reviews, offers engine, grocery, partner payouts, order batching.
 
@@ -57,11 +57,13 @@ askedAt: [Swiggy, Zomato, Uber, DoorDash, Amazon, Flipkart]
 
 ## Step 4: Core entities
 
-- **Restaurant**: id, name, lat, lng, geohash, cuisines, is_open, rating
-- **MenuItem**: id, restaurant_id, name, price, in_stock
-- **Cart**: user_id, restaurant_id, items (Redis me, temporary)
-- **Order**: id, user_id, restaurant_id, partner_id, items, amount, status, idempotency_key
-- **DeliveryPartner**: id, status (`OFFLINE`, `AVAILABLE`, `BUSY`), current_lat, current_lng
+| Entity | Key fields |
+|---|---|
+| Restaurant | id, name, lat, lng, geohash, cuisines, is_open, rating |
+| MenuItem | id, restaurant_id, name, price, in_stock |
+| Cart | user_id, restaurant_id, items (Redis me, temporary) |
+| Order | id, user_id, restaurant_id, partner_id, items, amount, status, idempotency_key |
+| DeliveryPartner | id, status (`OFFLINE`/`AVAILABLE`/`BUSY`), current_lat, current_lng |
 
 ## Step 5: APIs
 

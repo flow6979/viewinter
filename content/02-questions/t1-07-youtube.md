@@ -58,11 +58,13 @@ askedAt: [Google, Netflix, Amazon, Meta, Microsoft, Hotstar]
 
 ## Step 4: Core entities
 
-- **User/Channel**: id, name, subscribers
-- **Video**: id, channel_id, title, description, status (`UPLOADING`, `PROCESSING`, `READY`, `FAILED`), duration, created_at
-- **VideoFile/Rendition**: video_id, resolution, codec, manifest_url, segment_prefix
-- **Upload**: upload_id, video_id, parts_done, total_parts
-- **ViewCount**: video_id, count (aggregated)
+| Entity | Key fields |
+|---|---|
+| User/Channel | id, name, subscribers |
+| Video | id, channel_id, title, description, status (`UPLOADING`/`PROCESSING`/`READY`/`FAILED`), duration, created_at |
+| VideoFile/Rendition | video_id, resolution, codec, manifest_url, segment_prefix |
+| Upload | upload_id, video_id, parts_done, total_parts |
+| ViewCount | video_id, count (aggregated) |
 
 ## Step 5: APIs
 

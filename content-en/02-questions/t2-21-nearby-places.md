@@ -59,10 +59,12 @@ askedAt: [Google, Amazon, Uber, Swiggy, Zomato]
 
 ## Step 4: Core entities
 
-- **Business**: id, name, category, lat, long, geohash, address, hours, avg_rating, review_count
-- **Review**: id, business_id, user_id, rating, text, created_at
-- **User**: id, name
-- **GeoIndex entry**: geohash, business_id (derived data)
+| Entity | Key fields |
+|---|---|
+| Business | id, name, category, lat, long, geohash, address, hours, avg_rating, review_count |
+| Review | id, business_id, user_id, rating, text, created_at |
+| User | id, name |
+| GeoIndex entry | geohash, business_id (derived data) |
 
 ## Step 5: APIs
 

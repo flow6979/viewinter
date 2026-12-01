@@ -62,11 +62,13 @@ askedAt: [Meta, Amazon, Microsoft, Google, Uber, Swiggy]
 
 ## Step 4: Core entities
 
-- **User**: id, phone, name, devices
-- **Chat**: chat_id, type (1:1 / group), members
-- **Message**: chat_id, seq_no, message_id (client generated UUID), sender_id, content/ciphertext, media_url, created_at
-- **Receipt**: chat_id, user_id, last_delivered_seq, last_read_seq
-- **Session**: user_id → connection server id (registry)
+| Entity | Key fields |
+|---|---|
+| User | id, phone, name, devices |
+| Chat | chat_id, type (1:1 / group), members |
+| Message | chat_id, seq_no, message_id (client-generated UUID), sender_id, content/ciphertext, media_url, created_at |
+| Receipt | chat_id, user_id, last_delivered_seq, last_read_seq |
+| Session | user_id → connection server id (registry) |
 
 ## Step 5: APIs
 

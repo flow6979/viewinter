@@ -57,11 +57,13 @@ askedAt: [Google, Microsoft, Atlassian, Notion, Zoho]
 
 ## Step 4: Core entities
 
-- **Document**: doc_id, title, owner_id, latest_snapshot_version, created_at
-- **Operation**: doc_id, version (monotonic), user_id, op (insert/delete/format at position), timestamp
-- **Snapshot**: doc_id, version, full content (blob)
-- **Permission**: doc_id, user_id, role (`OWNER`, `EDITOR`, `VIEWER`)
-- **Presence** (ephemeral): doc_id, user_id, cursor position, color
+| Entity | Key fields |
+|---|---|
+| Document | doc_id, title, owner_id, latest_snapshot_version, created_at |
+| Operation | doc_id, version (monotonic), user_id, op (insert/delete/format at position), timestamp |
+| Snapshot | doc_id, version, full content (blob) |
+| Permission | doc_id, user_id, role (OWNER/EDITOR/VIEWER) |
+| Presence (ephemeral) | doc_id, user_id, cursor position, color |
 
 ## Step 5: APIs
 

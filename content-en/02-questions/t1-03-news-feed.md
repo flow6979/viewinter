@@ -60,10 +60,12 @@ askedAt: [Meta, Twitter, Amazon, Google, LinkedIn, ShareChat]
 
 ## Step 4: Core entities
 
-- **User**: id, name, follower_count, is_celebrity
-- **Post**: post_id (Snowflake, time-sortable), author_id, text, media_urls, created_at
-- **Follow**: follower_id, followee_id, created_at
-- **Feed entry** (cache): user_id → list of post_ids sorted by time
+| Entity | Key fields |
+|---|---|
+| User | id, name, follower_count, is_celebrity |
+| Post | post_id (Snowflake, time-sortable), author_id, text, media_urls, created_at |
+| Follow | follower_id, followee_id, created_at |
+| Feed entry (cache) | user_id → list of post_ids sorted by time |
 
 ## Step 5: APIs
 

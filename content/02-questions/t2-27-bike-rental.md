@@ -62,13 +62,15 @@ askedAt: [Uber, Ola, Amazon, Flipkart, Rapido, Yulu]
 
 ## Step 4: Core entities
 
-- **User**: id, phone, wallet_id, kyc_status
-- **Vehicle**: id, type (bike/e-scooter), city, status, battery_pct, iot_device_id, firmware
-- **VehicleLocation**: vehicle_id, lat, lng, battery, ts (latest Redis me, history TSDB me)
-- **Reservation**: id, user_id, vehicle_id, expires_at, status
-- **Ride**: id, user_id, vehicle_id, status, start/end location, started_at, ended_at, fare
-- **Zone**: id, polygon, type (`PARKING`, `NO_PARKING`, `SLOW`, `NO_RIDE`), city
-- **OpsTask**: id, vehicle_id, type (`SWAP_BATTERY`, `REBALANCE`, `REPAIR`, `RECOVER`), assignee
+| Entity | Key fields |
+|---|---|
+| User | id, phone, wallet_id, kyc_status |
+| Vehicle | id, type (bike/e-scooter), city, status, battery_pct, iot_device_id, firmware |
+| VehicleLocation | vehicle_id, lat, lng, battery, ts (latest Redis me, history TSDB me) |
+| Reservation | id, user_id, vehicle_id, expires_at, status |
+| Ride | id, user_id, vehicle_id, status, start/end location, started_at, ended_at, fare |
+| Zone | id, polygon, type (`PARKING`, `NO_PARKING`, `SLOW`, `NO_RIDE`), city |
+| OpsTask | id, vehicle_id, type (`SWAP_BATTERY`, `REBALANCE`, `REPAIR`, `RECOVER`), assignee |
 
 ## Step 5: APIs
 

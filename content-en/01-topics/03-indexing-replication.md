@@ -54,10 +54,13 @@ flowchart LR
   L -- "replication log" --> F2
 ```
 
-- All writes go to the leader, reads can also go to followers. Perfect for read-heavy systems.
-- **Sync replication:** the leader waits until a follower acks. No data loss, but slow.
-- **Async replication:** the leader acks immediately. Fast, but if the leader dies the last few writes can be lost.
-- Common middle ground: **semi-sync**, one follower sync, the rest async.
+All writes go to the leader, reads can also go to followers. Perfect for read-heavy systems.
+
+| Mode | When the leader acks | Trade-off |
+|---|---|---|
+| **Sync** | After a follower acks | No data loss, but slow |
+| **Async** | Immediately | Fast, but if the leader dies the last few writes can be lost |
+| **Semi-sync** | After one follower acks | Common middle: one follower sync, the rest async |
 
 ### Multi-leader
 

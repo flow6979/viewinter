@@ -61,11 +61,13 @@ askedAt: [OpenAI, Anthropic, Google, Microsoft, Meta, Amazon]
 
 ## Step 4: Core entities
 
-- **User**: id, tier (`FREE`, `PLUS`, `ENTERPRISE`), token quota
-- **Conversation**: id, user_id, title, model, summary, created_at, updated_at
-- **Message**: conversation_id, message_id, role (`user`, `assistant`, `system`), content, token_count, status (`STREAMING`, `DONE`, `STOPPED`, `FAILED`)
-- **Document chunk** (RAG): id, user_id, doc_id, text, embedding
-- **Usage record**: user_id, model, input_tokens, output_tokens, cost, ts
+| Entity | Key fields |
+|---|---|
+| User | id, tier (FREE/PLUS/ENTERPRISE), token quota |
+| Conversation | id, user_id, title, model, summary, created_at, updated_at |
+| Message | conversation_id, message_id, role (user/assistant/system), content, token_count, status (STREAMING/DONE/STOPPED/FAILED) |
+| Document chunk (RAG) | id, user_id, doc_id, text, embedding |
+| Usage record | user_id, model, input_tokens, output_tokens, cost, ts |
 
 ## Step 5: APIs
 

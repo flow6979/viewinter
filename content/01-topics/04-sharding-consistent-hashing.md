@@ -16,8 +16,8 @@ usedIn: [t1-01-url-shortener, t1-03-news-feed, t1-04-whatsapp-chat, t1-06-uber, 
 ## Kyun shard karo
 
 - **Storage:** data ek machine ki disk se bada (10 TB+).
-- **Write throughput:** replicas reads scale karte hain, writes nahi. Writes ek leader pe hi jaate hain.
-- Pehle try karo: vertical scale, read replicas, cache, archive purana data. Sharding last option hai kyunki complexity bahut badhti hai.
+- **Write throughput:** replicas sirf reads scale karte hain; writes ek leader pe hi jaate hain.
+- Pehle try karo: vertical scale, read replicas, cache, purana data archive. Sharding last option hai, complexity bahut badhti hai.
 
 ## Sharding ke 3 tareeke
 

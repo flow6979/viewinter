@@ -44,9 +44,12 @@ sequenceDiagram
 ## Connection servers (gateway layer)
 
 WebSocket connection **stateful** hai. User X ka connection ek specific server pe khula hai. Isliye architecture me ek alag layer banao:
-- **Connection/Gateway servers:** sirf connections hold karte hain, business logic nahi. Ek server ~50K–1M connections (tuning pe depend).
-- **App/Chat service:** stateless, business logic yahan.
-- **Session registry (Redis):** `user:X → gateway-7`. Connect pe set, disconnect pe delete, TTL ke saath.
+
+| Layer | Kaam |
+|---|---|
+| **Connection/Gateway servers** | Sirf connections hold karte hain, business logic nahi. Ek server ~50K–1M connections (tuning pe depend) |
+| **App/Chat service** | Stateless, business logic yahan |
+| **Session registry (Redis)** | `user:X → gateway-7`. Connect pe set, disconnect pe delete, TTL ke saath |
 
 ## Message sahi server tak kaise pahunche
 
