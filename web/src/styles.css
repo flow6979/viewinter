@@ -1648,6 +1648,11 @@ a.btn { text-decoration: none; }
 .note-edit input, .notes-list .note-edit textarea { flex: none; width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 0.92rem/1.5 var(--f-body); resize: vertical; }
 .note-edit input { font-weight: 600; }
 .note-edit .note-actions { justify-content: space-between; }
+.note-edit.drag-over textarea { border-color: var(--ai); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ai) 35%, transparent); }
+.note-img-hint { margin: 2px 0 0; }
+/* Images embedded in notes / articles */
+.md-img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--line); display: block; margin: 0.6em 0; }
+.md-img-link { display: inline-block; max-width: 100%; }
 .link.danger { color: var(--danger); }
 .msg-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .msg-actions .ghost-btn { padding: 4px 8px; font-size: 0.8rem; }

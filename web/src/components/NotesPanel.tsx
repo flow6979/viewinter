@@ -1,8 +1,9 @@
-import { useState, type DragEvent } from 'react'
+import { useRef, useState, type DragEvent } from 'react'
 import { useStore } from '../store'
 import { firebaseEnabled } from '../firebase'
 import { useTr } from '../i18n'
 import { newNoteId, useNotes, type Note } from '../notes'
+import { imageFilesFrom, imageToMarkdown, isImageFile, MAX_NOTE_CHARS } from '../images'
 import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 
@@ -138,37 +139,18 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
                 {isOpen && (
                   <div className="note-body">
                     {isEditing ? (
-                      <div className="note-edit">
-                        <input
-                          autoFocus={!n.title}
-                          value={n.title}
-                          onChange={(e) => update(n.id, { title: e.target.value })}
-                          placeholder={tr('Heading, jaise "Write-through vs write-back"', 'Heading, e.g. "Write-through vs write-back"')}
-                          aria-label={tr('Note ki heading', 'Note heading')}
-                        />
-                        <textarea
-                          value={n.body}
-                          rows={Math.min(18, Math.max(5, n.body.split('\n').length + 1))}
-                          onChange={(e) => update(n.id, { body: e.target.value })}
-                          placeholder={tr('Body (Markdown chalega: - bullets, **bold**, `code`)', 'Body (Markdown works: - bullets, **bold**, `code`)')}
-                          aria-label={tr('Note ki body', 'Note body')}
-                        />
-                        <div className="note-actions">
-                          <button
-                            className="btn primary small"
-                            onClick={() => {
-                              setEditing(null)
-                              // A note left completely empty is dropped
-                              if (!n.title.trim() && !n.body.trim()) change(notes.filter((x) => x.id !== n.id), 300)
-                            }}
-                          >
-                            {tr('Ho gaya', 'Done')}
-                          </button>
-                          <button className="link small danger" onClick={() => remove(n)}>
-                            {tr('Delete', 'Delete')}
-                          </button>
-                        </div>
-                      </div>
+                      <NoteEditor
+                        note={n}
+                        autoFocusTitle={!n.title}
+                        onChange={(patch) => update(n.id, patch)}
+                        onDone={() => {
+                          setEditing(null)
+                          // A note left completely empty is dropped
+                          if (!n.title.trim() && !n.body.trim()) change(notes.filter((x) => x.id !== n.id), 300)
+                        }}
+                        onDelete={() => remove(n)}
+                        tr={tr}
+                      />
                     ) : (
                       <>
                         {n.body.trim() ? (
@@ -210,6 +192,131 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
           </button>
         )}
       </div>
+    </div>
+  )
+}
+
+/** The edit form for one note: heading + Markdown body, with image paste / drop / pick. */
+function NoteEditor({
+  note,
+  autoFocusTitle,
+  onChange,
+  onDone,
+  onDelete,
+  tr,
+}: {
+  note: Note
+  autoFocusTitle: boolean
+  onChange: (patch: Partial<Note>) => void
+  onDone: () => void
+  onDelete: () => void
+  tr: (hi: string, en: string) => string
+}) {
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const [dragOver, setDragOver] = useState(false)
+
+  // Insert text where the cursor is (or at the end), keeping the caret after it
+  const insertAtCursor = (text: string) => {
+    const ta = taRef.current
+    const start = ta?.selectionStart ?? note.body.length
+    const end = ta?.selectionEnd ?? note.body.length
+    onChange({ body: note.body.slice(0, start) + text + note.body.slice(end) })
+    requestAnimationFrame(() => {
+      const el = taRef.current
+      if (!el) return
+      const pos = start + text.length
+      el.focus()
+      el.setSelectionRange(pos, pos)
+    })
+  }
+
+  const addImages = async (files: File[]) => {
+    if (!files.length) return
+    setBusy(true)
+    setErr('')
+    try {
+      const parts: string[] = []
+      for (const f of files) parts.push(await imageToMarkdown(f))
+      const md = parts.join('')
+      if (note.body.length + md.length > MAX_NOTE_CHARS) {
+        setErr(tr('Image bahut badi hai — note ki size limit cross ho jayegi.', 'That image is too large — it would exceed the note size limit.'))
+        return
+      }
+      insertAtCursor(md)
+    } catch {
+      setErr(tr('Image add nahi ho payi.', 'Could not add that image.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className={`note-edit ${dragOver ? 'drag-over' : ''}`}>
+      <input
+        autoFocus={autoFocusTitle}
+        value={note.title}
+        onChange={(e) => onChange({ title: e.target.value })}
+        placeholder={tr('Heading, jaise "Write-through vs write-back"', 'Heading, e.g. "Write-through vs write-back"')}
+        aria-label={tr('Note ki heading', 'Note heading')}
+      />
+      <textarea
+        ref={taRef}
+        value={note.body}
+        rows={Math.min(18, Math.max(5, note.body.split('\n').length + 1))}
+        onChange={(e) => onChange({ body: e.target.value })}
+        onPaste={(e) => {
+          const imgs = imageFilesFrom(e.clipboardData)
+          if (imgs.length) {
+            e.preventDefault()
+            void addImages(imgs)
+          }
+        }}
+        onDrop={(e) => {
+          const imgs = imageFilesFrom(e.dataTransfer)
+          if (imgs.length) {
+            e.preventDefault()
+            setDragOver(false)
+            void addImages(imgs)
+          }
+        }}
+        onDragOver={(e) => {
+          if ([...e.dataTransfer.types].includes('Files')) {
+            e.preventDefault()
+            setDragOver(true)
+          }
+        }}
+        onDragLeave={() => setDragOver(false)}
+        placeholder={tr('Body (Markdown chalega: - bullets, **bold**, `code`)', 'Body (Markdown works: - bullets, **bold**, `code`)')}
+        aria-label={tr('Note ki body', 'Note body')}
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          void addImages([...(e.target.files ?? [])].filter(isImageFile))
+          e.target.value = ''
+        }}
+      />
+      <div className="note-actions">
+        <button className="btn primary small" onClick={onDone}>
+          {tr('Ho gaya', 'Done')}
+        </button>
+        <button className="ghost-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
+          <Icon name="upload" size={13} /> {busy ? tr('Lag rahi…', 'Adding…') : tr('Image', 'Add image')}
+        </button>
+        <button className="link small danger" onClick={onDelete}>
+          {tr('Delete', 'Delete')}
+        </button>
+      </div>
+      <p className="note-img-hint small">
+        {err ? <span className="error">{err}</span> : <span className="muted">{tr('Image paste ya drag-drop bhi kar sakte ho.', 'You can also paste or drag-and-drop an image.')}</span>}
+      </p>
     </div>
   )
 }

@@ -1,6 +1,6 @@
 import { memo, type ReactNode } from 'react'
 import type { Components } from 'react-markdown'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Mermaid } from './Mermaid'
 import { CodeBlock, ShowAllCodeContext, useVisibleCode } from './CodeBlock'
@@ -68,13 +68,30 @@ const COMPONENTS: Components = {
       </div>
     )
   },
+  // Images pasted into notes are embedded as data URLs; show them in a tidy, click-to-open frame
+  img({ src, alt }) {
+    const url = typeof src === 'string' ? src : undefined
+    const img = <img className="md-img" src={url} alt={alt || ''} loading="lazy" />
+    return url ? (
+      <a href={url} target="_blank" rel="noreferrer" className="md-img-link">
+        {img}
+      </a>
+    ) : (
+      img
+    )
+  },
+}
+
+// react-markdown strips `data:` URLs by default; let embedded images through (anything else stays safe)
+function urlTransform(url: string) {
+  return url.startsWith('data:image/') ? url : defaultUrlTransform(url)
 }
 
 export const Markdown = memo(function Markdown({ text, showAllCode = false }: { text: string; showAllCode?: boolean }) {
   return (
     <ShowAllCodeContext.Provider value={showAllCode}>
     <div className="md">
-      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS}>
+      <ReactMarkdown remarkPlugins={PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
         {deTex(text)}
       </ReactMarkdown>
     </div>
