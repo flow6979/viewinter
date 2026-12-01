@@ -8,6 +8,7 @@ import { useLang, useTr } from '../i18n'
 import { Markdown } from './Markdown'
 import { SectionedMarkdown } from './SectionedMarkdown'
 import { Highlighter } from './Highlighter'
+import { ExplainBack } from './ExplainBack'
 import { AnimateDiagramsContext } from './Mermaid'
 import { Icon, type IconName } from './Icon'
 import { Checklist } from './Checklist'
@@ -162,6 +163,7 @@ export function PageView({
         </div>
       )}
       {page.kind === 'dsa' && <TopicProblems topic={page.slug} />}
+      {page.kind !== 'agent' && mode !== 'quick' && <ExplainBack title={page.title} body={page.body} slug={page.slug} />}
       <Checklist page={page} />
       <PrevNext page={page} />
       {related.length > 0 && (

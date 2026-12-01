@@ -206,6 +206,29 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .rd-focus { margin: 12px 0 0; }
 @media (max-width: 560px) { .rd { grid-template-columns: 5.5rem 1fr auto; gap: 8px; } .rd-name { font-size: 0.82rem; } }
 
+/* ---- "Explain it back" voice self-check at the end of an article ------------------------------- */
+.explain-back { margin-top: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.eb-head { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 14px 16px; background: none; border: 0; color: var(--ink); cursor: pointer; }
+.eb-head:hover { background: var(--accent-soft); }
+.eb-head-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border-radius: 8px; background: color-mix(in srgb, var(--ai) 16%, transparent); color: var(--ai); }
+.eb-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.eb-chev { margin-left: auto; color: var(--muted); font-size: 1.1rem; flex: none; }
+.eb-body { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.eb-input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 0.92rem/1.5 var(--f-body); resize: vertical; }
+.eb-actions { display: flex; align-items: center; gap: 8px; }
+.eb-result { display: flex; gap: 14px; align-items: flex-start; padding: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); }
+.eb-score { display: flex; align-items: baseline; gap: 2px; flex: none; }
+.eb-score-num { font-size: 1.9rem; font-weight: 700; }
+.eb-score.good .eb-score-num { color: var(--ok); }
+.eb-score.ok .eb-score-num { color: var(--accent); }
+.eb-score.low .eb-score-num { color: var(--danger); }
+.eb-feedback { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.eb-hits, .eb-misses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 0.9rem; }
+.eb-mark { font-weight: 700; margin-right: 4px; }
+.eb-mark.ok { color: var(--ok); }
+.eb-mark.no { color: var(--danger); }
+.eb-tip { margin: 4px 0 0; color: var(--muted); }
+
 /* ---- Collapsible article sections (HLD topics + questions) ------------------------------------- */
 .sec-controls { display: flex; justify-content: flex-end; margin: 0.6em 0 0; }
 .md-section { border-top: 1px dashed var(--line); }
