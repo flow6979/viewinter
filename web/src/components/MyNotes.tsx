@@ -28,8 +28,8 @@ export function MyNotes({ onLogin }: { onLogin: () => void }) {
       <h1>{tr('Mere notes', 'My notes')}</h1>
       <p className="muted">
         {tr(
-          'General notes yahan likho. Har article ke notes bhi ek jagah dekhne ho to "Articles ke notes" dabao.',
-          'Write general notes here. To see every article\'s notes in one place, press "Article notes".',
+          'General notes yahan likho — heading, context aur "Code" se algo/code bhi (format bana rehta hai). Article ke notes dekhne ho to "Articles ke notes" dabao.',
+          'Write general notes here — a heading, context, and code via "Add code" (formatting is kept, e.g. a Dijkstra snippet). To see every article\'s notes in one place, press "Article notes".',
         )}
       </p>
 

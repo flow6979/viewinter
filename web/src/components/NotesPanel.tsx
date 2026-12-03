@@ -196,7 +196,20 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
   )
 }
 
-/** The edit form for one note: heading + Markdown body, with image paste / drop / pick. */
+// Languages the note code blocks highlight (must match the set registered in CodeBlock.tsx)
+const CODE_LANGS: { id: string; label: string }[] = [
+  { id: 'cpp', label: 'C++' },
+  { id: 'java', label: 'Java' },
+  { id: 'python', label: 'Python' },
+  { id: 'javascript', label: 'JavaScript' },
+  { id: 'sql', label: 'SQL' },
+  { id: 'bash', label: 'Bash' },
+  { id: 'json', label: 'JSON' },
+  { id: 'yaml', label: 'YAML' },
+  { id: 'text', label: 'Plain text' },
+]
+
+/** The edit form for one note: heading + Markdown body, with image paste / drop / pick and a code block helper. */
 function NoteEditor({
   note,
   autoFocusTitle,
@@ -214,9 +227,14 @@ function NoteEditor({
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const codeRef = useRef<HTMLTextAreaElement>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [dragOver, setDragOver] = useState(false)
+  // Code-snippet helper: paste code once, it is stored as a fenced block so it keeps its formatting
+  const [codeOpen, setCodeOpen] = useState(false)
+  const [codeLang, setCodeLang] = useState('cpp')
+  const [codeText, setCodeText] = useState('')
 
   // Insert text where the cursor is (or at the end), keeping the caret after it
   const insertAtCursor = (text: string) => {
@@ -251,6 +269,17 @@ function NoteEditor({
     } finally {
       setBusy(false)
     }
+  }
+
+  const insertCode = () => {
+    const code = codeText.replace(/\n+$/, '')
+    if (!code.trim()) {
+      setCodeOpen(false)
+      return
+    }
+    insertAtCursor(`\n\n\`\`\`${codeLang}\n${code}\n\`\`\`\n\n`)
+    setCodeText('')
+    setCodeOpen(false)
   }
 
   return (
@@ -303,9 +332,65 @@ function NoteEditor({
           e.target.value = ''
         }}
       />
+
+      {codeOpen && (
+        <div className="note-code-box">
+          <div className="note-code-bar">
+            <label className="muted small">{tr('Bhasha', 'Language')}</label>
+            <select value={codeLang} onChange={(e) => setCodeLang(e.target.value)} aria-label={tr('Code ki bhasha', 'Code language')}>
+              {CODE_LANGS.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <textarea
+            ref={codeRef}
+            className="note-code-input"
+            value={codeText}
+            rows={Math.min(16, Math.max(6, codeText.split('\n').length + 1))}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            onChange={(e) => setCodeText(e.target.value)}
+            onKeyDown={(e) => {
+              // Keep indentation: Tab inserts two spaces instead of moving focus
+              if (e.key === 'Tab') {
+                e.preventDefault()
+                const t = e.currentTarget
+                const s = t.selectionStart
+                const en = t.selectionEnd
+                setCodeText((v) => v.slice(0, s) + '  ' + v.slice(en))
+                requestAnimationFrame(() => t.setSelectionRange(s + 2, s + 2))
+              }
+            }}
+            placeholder={tr('Yahan apna code paste karo (indentation bani rahegi)', 'Paste your code here (indentation is kept)')}
+            aria-label={tr('Code', 'Code')}
+          />
+          <div className="note-actions">
+            <button className="btn primary small" onClick={insertCode} disabled={!codeText.trim()}>
+              {tr('Code daal do', 'Insert code')}
+            </button>
+            <button
+              className="link small"
+              onClick={() => {
+                setCodeOpen(false)
+                setCodeText('')
+              }}
+            >
+              {tr('Cancel', 'Cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="note-actions">
         <button className="btn primary small" onClick={onDone}>
           {tr('Ho gaya', 'Done')}
+        </button>
+        <button className={`ghost-btn ${codeOpen ? 'on' : ''}`} onClick={() => setCodeOpen((o) => !o)}>
+          <Icon name="code" size={13} /> {tr('Code', 'Add code')}
         </button>
         <button className="ghost-btn" onClick={() => fileRef.current?.click()} disabled={busy}>
           <Icon name="upload" size={13} /> {busy ? tr('Lag rahi…', 'Adding…') : tr('Image', 'Add image')}
@@ -315,7 +400,11 @@ function NoteEditor({
         </button>
       </div>
       <p className="note-img-hint small">
-        {err ? <span className="error">{err}</span> : <span className="muted">{tr('Image paste ya drag-drop bhi kar sakte ho.', 'You can also paste or drag-and-drop an image.')}</span>}
+        {err ? (
+          <span className="error">{err}</span>
+        ) : (
+          <span className="muted">{tr('Heading do, context likho, aur "Code" se algo/code daalo — format bana rehta hai.', 'Add a heading, write the context, and use "Add code" to drop in an algorithm — formatting is kept.')}</span>
+        )}
       </p>
     </div>
   )
