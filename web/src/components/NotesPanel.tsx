@@ -8,8 +8,9 @@ import { Markdown } from './Markdown'
 import { Icon } from './Icon'
 
 /** Notes for one article: a list of headings; open one to read or edit its body; drag or use ↑ ↓ to reorder.
- *  `general` is the "My notes" page's own notes, not tied to any article. */
-export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: () => void; general?: boolean }) {
+ *  `general` is the "My notes" page's own notes, not tied to any article. `code` is the code-snippets section:
+ *  same notes, but new ones open the "Add code" box first so you can paste an algorithm straight away. */
+export function NotesPanel({ slug, onLogin, general, code }: { slug: string; onLogin: () => void; general?: boolean; code?: boolean }) {
   const { user } = useStore()
   const tr = useTr()
   const { notes, status, change } = useNotes(slug, tr('Mere notes', 'My notes'))
@@ -77,7 +78,7 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
           </button>
         )}
         <button className="btn primary small notes-new" onClick={add} disabled={status === 'loading'}>
-          <Icon name="plus" size={14} /> {tr('Naya note', 'New note')}
+          <Icon name={code ? 'code' : 'plus'} size={14} /> {code ? tr('Naya code note', 'New code note') : tr('Naya note', 'New note')}
         </button>
       </div>
 
@@ -85,8 +86,13 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
         <p className="muted small">{label}</p>
       ) : notes.length === 0 ? (
         <div className="notes-empty">
-          <Icon name="pen" size={20} />
-          {general ? (
+          <Icon name={code ? 'code' : 'pen'} size={20} />
+          {code ? (
+            <>
+              <p>{tr('Code snippets yahan rakho: algorithm, pattern, ya command, heading aur ek line context ke saath.', 'Keep code snippets here: an algorithm, pattern or command, with a heading and a line of context.')}</p>
+              <p className="muted small">{tr('"Naya code note" dabao — code block me format bana rehta hai.', 'Press "New code note" — the code keeps its formatting in a code block.')}</p>
+            </>
+          ) : general ? (
             <p>{tr('Abhi koi note nahi hai. "Naya note" dabao aur likhna shuru karo.', 'No notes yet. Press "New note" to start writing.')}</p>
           ) : (
             <>
@@ -142,6 +148,7 @@ export function NotesPanel({ slug, onLogin, general }: { slug: string; onLogin: 
                       <NoteEditor
                         note={n}
                         autoFocusTitle={!n.title}
+                        autoCode={!!code && !n.title.trim() && !n.body.trim()}
                         onChange={(patch) => update(n.id, patch)}
                         onDone={() => {
                           setEditing(null)
@@ -213,6 +220,7 @@ const CODE_LANGS: { id: string; label: string }[] = [
 function NoteEditor({
   note,
   autoFocusTitle,
+  autoCode,
   onChange,
   onDone,
   onDelete,
@@ -220,6 +228,7 @@ function NoteEditor({
 }: {
   note: Note
   autoFocusTitle: boolean
+  autoCode?: boolean
   onChange: (patch: Partial<Note>) => void
   onDone: () => void
   onDelete: () => void
@@ -231,8 +240,9 @@ function NoteEditor({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [dragOver, setDragOver] = useState(false)
-  // Code-snippet helper: paste code once, it is stored as a fenced block so it keeps its formatting
-  const [codeOpen, setCodeOpen] = useState(false)
+  // Code-snippet helper: paste code once, it is stored as a fenced block so it keeps its formatting.
+  // In the Code notes section it opens straight away for a fresh note.
+  const [codeOpen, setCodeOpen] = useState(!!autoCode)
   const [codeLang, setCodeLang] = useState('cpp')
   const [codeText, setCodeText] = useState('')
 

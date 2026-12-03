@@ -9,10 +9,11 @@ import { NotesPanel } from './NotesPanel'
 import { Icon } from './Icon'
 import { shortTitle } from './Sidebar'
 
-/** Storage key of the notes not tied to any article (same store as article notes) */
+/** Storage keys of the notes not tied to any article (same store as article notes) */
 export const GENERAL_NOTES = '_general'
+export const CODE_NOTES = '_code'
 
-type View = 'general' | 'articles'
+type View = 'general' | 'code' | 'articles'
 
 /** "My notes": the user's own general notes, plus a switch to read every article's notes in one place */
 export function MyNotes({ onLogin }: { onLogin: () => void }) {
@@ -28,14 +29,17 @@ export function MyNotes({ onLogin }: { onLogin: () => void }) {
       <h1>{tr('Mere notes', 'My notes')}</h1>
       <p className="muted">
         {tr(
-          'General notes yahan likho — heading, context aur "Code" se algo/code bhi (format bana rehta hai). Article ke notes dekhne ho to "Articles ke notes" dabao.',
-          'Write general notes here — a heading, context, and code via "Add code" (formatting is kept, e.g. a Dijkstra snippet). To see every article\'s notes in one place, press "Article notes".',
+          'Teen jagah: General notes, Code notes (algo/snippet, format ke saath — jaise Dijkstra), aur har article ke notes.',
+          'Three sections: General notes, Code notes (algorithms and snippets kept formatted, e.g. Dijkstra), and every article\'s notes.',
         )}
       </p>
 
       <div className="lists-bar" role="tablist">
         <button role="tab" aria-selected={view === 'general'} className={`list-tab ${view === 'general' ? 'on' : ''}`} onClick={() => choose('general')}>
           <Icon name="pen" size={14} /> {tr('General notes', 'General notes')}
+        </button>
+        <button role="tab" aria-selected={view === 'code'} className={`list-tab ${view === 'code' ? 'on' : ''}`} onClick={() => choose('code')}>
+          <Icon name="code" size={14} /> {tr('Code notes', 'Code notes')}
         </button>
         <button role="tab" aria-selected={view === 'articles'} className={`list-tab ${view === 'articles' ? 'on' : ''}`} onClick={() => choose('articles')}>
           <Icon name="book" size={14} /> {tr('Articles ke notes', 'Article notes')}
@@ -45,6 +49,10 @@ export function MyNotes({ onLogin }: { onLogin: () => void }) {
       {view === 'general' ? (
         <section className="list-card my-notes-general">
           <NotesPanel slug={GENERAL_NOTES} onLogin={onLogin} general />
+        </section>
+      ) : view === 'code' ? (
+        <section className="list-card my-notes-general">
+          <NotesPanel slug={CODE_NOTES} onLogin={onLogin} general code />
         </section>
       ) : (
         <ArticleNotes />
@@ -80,7 +88,7 @@ function ArticleNotes() {
       .then((docs) => {
         if (!live) return
         const out = docs
-          .filter((d) => d.slug !== GENERAL_NOTES)
+          .filter((d) => d.slug !== GENERAL_NOTES && d.slug !== CODE_NOTES)
           .map((d): Group => {
             const page = pageBySlug.get(d.slug)
             const title = page ? shortTitle(localize(page, lang).title) : d.slug
