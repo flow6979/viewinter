@@ -10,15 +10,15 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 
 # Design Real-time Leaderboard (Gaming / Dream11)
 
-**Ek line me:** match ke dauraan laakhon players ke scores real-time me badalte hain, aur har player ko **top 100** aur **apna rank** turant dikhna chahiye — daily, weekly aur per-contest boards pe. Dream11 pe IPL final me ek wicket laakhon fantasy teams ke scores ek saath update kar deti hai, aur sab refresh karke dekhte hain wo kahan hain.
+**Ek line me:** match ke dauraan laakhon players ke scores real-time me badalte hain, aur har player ko **top 100** aur **apna rank** turant dikhna chahiye — daily, weekly aur per-contest boards pe. Dream11 pe IPL final me ek wicket laakhon fantasy teams ko ek saath update kar deti hai, aur sab refresh karke dekhte hain.
 
-**Interviewer asal me kya dekhta hai:** kya tum sahi data structure uthate ho ya SQL se brute-force karte ho. Naive `ORDER BY score` ya `COUNT(*) WHERE score > mine` har query pe crores rows scan karta hai aur 200K QPS pe mar jaata hai — to asli jawab ek Redis sorted set hai jo rank O(log N) me deta hai. Us core ke aas-paas wo dekhna chahte hain ki tum ek hot key pe 500K-updates/sec write burst, exactly-once scoring (kyunki prize money ispe depend karti hai), ties, aur board node se bada hone pe sharding sambhal sakte ho.
+**Kya test ho raha:** sahi data structure uthana, SQL se brute-force nahi. Naive `ORDER BY score` ya `COUNT(*) WHERE score > mine` har query pe crores rows scan karta hai aur 200K QPS pe mar jaata hai — to jawab ek Redis sorted set hai jo rank O(log N) me deta hai. Us core ke aas-paas: ek hot key pe 500K-updates/sec burst, exactly-once scoring (prize money ispe depend karti hai), ties, aur board node se bada hone pe sharding.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
-"Leaderboard" simple lagta hai, par scope ke choices data model decide karte hain, isliye pehle unhe pakdo. Neeche har jawab design badalta hai:
+"Leaderboard" simple lagta hai, par scope ke choices data model decide karte hain. Har jawab design badalta hai:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -40,22 +40,22 @@ askedAt: [Dream11, MPL, Amazon, Microsoft, Riot Games, Zynga]
 
 **Out of scope:** scoring rules, friends leaderboard, prize payout, anti-cheat ML.
 
-**Non-functional (priority order me).** Order jaan-boojh ke hai kyunki jab takrayein to interviewer ko pata chalta hai tum kya trade karoge:
-1. **Correctness pehle.** Har score event exactly ek baar count ho, kyunki asli prize money final ranking se di jaati hai — ek double-counted run kisi aur ka prize galat player ko de sakta hai.
-2. **Read latency.** Top N aur "my rank" p99 < 50 ms, kyunki sab ek hi dramatic moment pe board kholte hain aur slow board toota lagta hai.
-3. **Freshness.** Board live match se 1–5 sec peeche ho sakta hai — async pipeline chalega — kyunki 2-second-purana rank live se koi pehchan nahi sakta, par frozen pehchan lega.
+**Non-functional (priority order me)** — batata hai jab takrayein to tum kya trade karoge:
+1. **Correctness pehle.** Har event exactly ek baar count — asli prize money final ranking se di jaati hai, to ek double-counted run kisi ka prize galat player ko de sakta hai.
+2. **Read latency.** Top N + "my rank" p99 < 50 ms — sab ek hi dramatic moment pe board kholte hain; slow board toota lagta hai.
+3. **Freshness.** Board match se 1–5 sec peeche (async pipeline chalega) — 2-sec-purana rank live se koi pehchan nahi sakta, par frozen pehchan lega.
 4. **Scale:** 2 crore users/contest, 5 lakh updates/sec, 2 lakh reads/sec (Step 3).
-5. **Durability:** board Redis crash se bach jaaye.
+5. **Durability:** Redis crash se bach jaaye.
 
-**CAP choice:** live board → **availability + eventual consistency** — khel ke dauraan 1–5 sec stale rank bilkul chalega. Par contest end pe hum ek strongly consistent **final freeze** snapshot lete hain, aur prizes bilkul usi se di jaati hain, to wo ek moment jaha correctness sach me maayne rakhti hai fast live path se alag handle hota hai.
+**CAP choice:** live board → **availability + eventual consistency** (khel ke dauraan 1–5 sec stale rank chalega). Contest end pe ek strongly consistent **final freeze** snapshot; prizes bilkul usi se — wo ek moment jaha correctness maayne rakhti hai fast live path se alag handle hota hai.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Har number tabhi tak nikalo jab tak wo kuch decide na kare. Yahan numbers us obvious assumption ko ulat dete hain ki memory ya storage mushkil hissa hai:
+Numbers us obvious assumption ko ulat dete hain ki memory ya storage mushkil hissa hai:
 
-- **Memory issue hai hi nahi — poora board RAM me fit.** ~100 bytes/entry pe 2 crore players sirf ≈ **2 GB** hain, jo ek single Redis node me aaraam se baith-te hain. To hum size ke liye shard *nahi* karte; shard sirf tab karte hain jab ek key bahut hot ho jaaye.
-- **Ek key pe write burst asli dushman hai.** Ek wicket us match ke har contest ki fantasy teams ek saath update karti hai — ek **5 lakh-updates/sec** spike. Ek Redis node ~1 lakh ops/sec handle karta hai, to unhe ek-ek karke apply nahi kar sakte; worker ko per-user kai deltas ko ek `ZINCRBY` me **batch** karna padta hai, aur extreme pe board ko **shard** karna padta hai.
-- **Reads zyada hain par cacheable.** ~2 lakh QPS "my rank" reads board pe aate hain, par top 100 har viewer ke liye bilkul same hai — to use 1 sec cache karna zyada tar reads ko ek cached response me samet deta hai.
+- **Memory issue hai hi nahi** — ~100 bytes/entry × 2 crore ≈ **2 GB**, ek Redis node me fit. To size ke liye shard *nahi* karte, sirf tab jab key bahut hot ho jaaye.
+- **Ek key pe write burst asli dushman hai** — ek wicket har contest ki fantasy teams ek saath update karti hai, ek **5 lakh-updates/sec** spike vs ~1 lakh ops/sec per node. To worker ko per-user kai deltas ek `ZINCRBY` me **batch** karna padta hai, aur extreme pe board **shard** karna padta hai.
+- **Reads zyada par cacheable** — ~2 lakh QPS "my rank", par top 100 har viewer ke liye same hai → use 1 sec cache karna zyada tar reads ko ek cached response me samet deta hai.
 
 > **Bolo:** "2 GB pe memory problem nahi — problems hain 5 lakh/sec write burst ek key pe aur 2 lakh QPS reads. Isliye top N cache karta hoon aur writes batch/shard karta hoon."
 
@@ -85,17 +85,14 @@ GET  /boards/{boardId}/around/{userId}?k=5               → 5 upar + 5 neeche
 
 ## Step 6: High-level design
 
-Sabse simple cheez banao aur IPL-final burst se use todo, har hissa tabhi add karo jab koi number force kare.
+Sabse simple cheez banao aur IPL-final burst se use todo:
 
-**v1 — strawman.** Har score event pe game service board ke Redis sorted set pe ek synchronous `ZINCRBY` karta hai aur durability ke liye Postgres `user_scores` table me ek `UPSERT`. Reads seedha Redis se `ZREVRANGE`/`ZREVRANK`. Ye sach me kuch hazaar updates/sec tak kaafi hai, aur read path yahan se badalta hi nahi. Ab write path todo:
-
-1. **5 lakh/sec wicket burst synchronous writes ko doba deta hai.** Game service ek second me 5 lakh Redis+Postgres round-trips pe block nahi kar sakta, aur peeche padne wala consumer events drop kar dega. → Events **Kafka** pe daalo, `user_id` se partitioned taaki har user ke events ordered rahein, baad me rebuild ke liye replay available.
-2. **5 lakh individual `ZINCRBY` apply karna fir bhi ek Redis node se zyada hai.** → Ek **Score Worker** stream consume karta hai, `eventId` se dedup karta hai, aur 200 ms ke deltas **batch** karta hai — ek user ke saare points ek `ZINCRBY` me jod ke pipeline karta hai, Redis ops 5–10x kam.
-3. **Postgres bhi lakhs durable writes/sec nahi leta.** → Durable copy **Cassandra** `user_scores` me likho (key access, linear write scaling); ye sirf isliye hai ki Redis rebuild ho sake, reads serve karne ke liye nahi.
-4. **2 lakh read QPS fir bhi Redis ko hammer karega.** → Leaderboard Service ke aage ek **1 sec top-N cache** lagao, kyunki top 100 sab ke liye same hai.
-5. **Khatam boards hamesha RAM me nahi baithne chahiye, aur prizes ko permanent record chahiye.** → Ek **Archiver** cron board end pe final board ka snapshot **S3** me leta hai history aur prize settlement ke liye.
-
-Isi reasoning se ye architecture banta hai:
+- **v1:** har score event pe Redis sorted set pe synchronous `ZINCRBY` + durability ke liye Postgres `user_scores` me `UPSERT`. Reads seedha Redis se `ZREVRANGE`/`ZREVRANK`. Kuch hazaar updates/sec tak kaafi, aur read path badalta hi nahi. Ab write path todo:
+- **5 lakh/sec wicket burst synchronous writes ko doba deta hai** (ek second me 5 lakh round-trips pe block nahi; peeche padne wala consumer events drop) → events **Kafka** pe, `user_id` se partitioned (ordering), rebuild ke liye replay.
+- **5 lakh individual `ZINCRBY` fir bhi ek node se zyada** → ek **Score Worker** consume karta hai, `eventId` se dedup, aur 200 ms ke deltas **batch** — ek user ke points ek pipelined `ZINCRBY` me, Redis ops 5–10x kam.
+- **Postgres bhi lakhs durable writes/sec nahi leta** → durable copy **Cassandra** `user_scores` me (key access, linear write scaling); sirf Redis rebuild ke liye, reads ke liye nahi.
+- **2 lakh read QPS fir bhi Redis ko hammer karega** → Leaderboard Service ke aage **1 sec top-N cache** (top 100 sab ke liye same).
+- **Khatam boards RAM me nahi baithne chahiye, aur prizes ko permanent record chahiye** → ek **Archiver** cron board end pe final board ka snapshot **S3** me leta hai.
 
 ```mermaid
 flowchart LR
@@ -111,18 +108,9 @@ flowchart LR
   AR --> S3[("Object storage snapshots")]
 ```
 
-**Ek score aur ek read ko diagram me chalao:**
-1. **Score write (async).** Game/Match Service har score event **Kafka** pe publish karta hai, `user_id` se partitioned taaki ek user ke events hamesha order me process hon (zaroori, kyunki scores cumulative hain).
-2. **Worker.** Score Worker stream consume karta hai, har event ko `eventId` se dedup karta hai (taaki Kafka redelivery double-count na kare), ek user ke 200 ms deltas ek `ZINCRBY` me jodta hai, unhe **Redis ZSET boards** me pipeline karta hai, aur naya absolute total durability ke liye **Cassandra** me likhta hai.
-3. **Rank read.** Client Leaderboard Service ko hit karta hai, jo pehle **top-N cache (1 sec)** dekhta hai — hit turant return aur 2 lakh QPS ka zyada tar absorb. Miss, ya kisi specific user ka rank, **Redis ZSET** pe `ZREVRANGE`/`ZREVRANK` jaata hai.
-4. **Archive (background).** Board end pe Archiver cron **Redis** se final board snapshot **S3** me leta hai history aur prize settlement ke liye, phir board RAM se expire ho sakta hai.
+**Flow:** Game/Match Service har score event **Kafka** pe publish karta hai, `user_id` se partitioned taaki ek user ke events order me process hon (scores cumulative hain). Score Worker consume karta hai, `eventId` se dedup (redelivery double-count na kare), ek user ke 200 ms deltas ek pipelined `ZINCRBY` me **Redis ZSET boards** pe, aur naya absolute total **Cassandra** me. Rank read Leaderboard Service ko hit karta hai → pehle **top-N cache (1 sec)** (2 lakh QPS ka zyada tar absorb); miss ya specific user ka rank → **Redis ZSET** `ZREVRANGE`/`ZREVRANK`. Board end pe Archiver cron **Redis** se final board snapshot **S3** me leta hai, phir board RAM se expire.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Kafka score events** — durable log jo 5 lakh/sec burst absorb karta hai aur game service ko worker se decouple karta hai. `user_id` se partition per-user ordering guarantee karta hai, aur retained log se hum crash ke baad Redis rebuild karne ko **replay** kar sakte hain.
-- **Redis ZSET boards** — live leaderboard aur read path pe ek hi cheez. Sorted set O(log N) updates aur ranks aur built-in top-N deta hai, bilkul wahi jo 50 ms read SLO ko chahiye aur jo SQL nahi kar sakta.
-- **Cassandra user_scores** — har user ke score ki durable copy, batching ke baad bhi lakhs key-access writes/sec ke liye sized. Ye hot path pe koi read serve nahi karta; sirf isliye hai ki Redis rebuild ho sake aur prizes audit ho sakein.
-- **Top-N cache (1 sec)** — top 100 ka in-process cache, jo har viewer ke liye same hai, Redis reads ~100x kam karta hai badle me 1 sec staleness jo koi notice nahi karta.
-- **S3 snapshots** — final standings ka permanent record history aur prize payout ke liye, jaha sasta immutable storage sahi fit hai.
+**Kya kahan:** **Kafka score events** = durable log jo 5 lakh/sec burst absorb karta hai, game service ko worker se decouple; `user_id` partition per-user ordering guarantee karta hai, retained log se crash ke baad Redis rebuild ko **replay**. **Redis ZSET boards** = live leaderboard, read path pe ek hi cheez; O(log N) updates/ranks + built-in top-N, bilkul jo 50 ms SLO ko chahiye aur SQL nahi kar sakta. **Cassandra user_scores** = durable copy, batching ke baad bhi lakhs key-access writes/sec ke liye sized; hot read serve nahi karta, sirf Redis rebuild + prize audit ke liye. **Top-N cache (1 sec)** = in-process top 100 (sab ke liye same), Redis reads ~100x kam badle me 1 sec unnoticed staleness. **S3 snapshots** = permanent final standings history + payout ke liye.
 
 ## Step 7: Main flow: score update aur rank read
 
@@ -165,29 +153,29 @@ Cassandra: user_scores(board_id, user_id, score, updated_at, PK((board_id), user
 S3:        final board snapshots + archived score events (audit)
 ```
 
-**Sab kuch ek database me kyun nahi?** Kyunki serving aur durability yahan ulte kheenchte hain. Read path ko rank-of-a-member 50 ms se kam me 2 lakh QPS pe chahiye, aur wo sirf sorted set deta hai — SQL `ORDER BY`/`COUNT` har request pe crores rows scan karta. Par Redis akele prize-deciding data ka risky ghar hai, isliye durable copy Cassandra me jaati hai, post-batching write rate ke liye sized, simple key access aur koi join nahi. Worker `ZINCRBY` ka lautaya *naya absolute total* likhta hai, raw delta nahi, jisse Cassandra write idempotent ban jaata hai — retried event same value se overwrite karta hai, double-add nahi. (Chhote scale pe, ~10K writes/sec se neeche, plain Postgres durable copy ke liye theek rehta; Cassandra sirf burst ki wajah se jagah banata hai.) Ek API detail bolne layak: `ZREVRANK` 0-based hai, isliye API human rank lautane se pehle +1 karta hai.
+**Sab kuch ek database me kyun nahi?** Serving aur durability ulte kheenchte hain. Read path ko rank-of-a-member 50 ms se kam me 2 lakh QPS pe chahiye — wo sirf sorted set deta hai (SQL `ORDER BY`/`COUNT` crores rows scan karta). Par Redis akele prize-deciding data ka risky ghar hai, isliye durable copy Cassandra me, post-batching write rate ke liye sized, key access, koi join nahi. Worker `ZINCRBY` ka lautaya *naya absolute total* likhta hai, raw delta nahi, jisse Cassandra write idempotent — retry same value se overwrite karta hai. (~10K writes/sec se neeche plain Postgres chalega; Cassandra burst pe jagah banata hai.) Ek API detail: `ZREVRANK` 0-based hai, isliye API human rank ke liye +1 karta hai.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 SQL kyun nahi, sorted set kyun?
-**Kaunsi requirement:** "my rank" p99 < 50 ms ~2 lakh QPS pe.
-Yahi wo decision hai jispe poora design tika hai, isliye zor se reason karo. Rank asal me "mujhse zyada score wale kitne players hain" hai, jo SQL me `SELECT COUNT(*) FROM scores WHERE score > my_score` hai — aur wo ek jawab ke liye crores rows scan karta hai. Index ke saath bhi 2 lakh QPS pe bahut slow; database bas mar jaata hai. Redis sorted set bilkul isi ke liye bana hai: andar se skip list + hash, ye `ZINCRBY` aur `ZREVRANK` O(log N) me aur `ZREVRANGE 0 99` O(log N + 100) me karta hai. To top 100 ek `ZREVRANGE board:c123 0 99 WITHSCORES` hai, aur neighbours view "mera rank r lo, phir `ZREVRANGE board r-5 r+5`" hai.
-*Trade-off:* board RAM me rehna padta hai (≈ 2 GB/contest) aur hum SQL ki ad-hoc query flexibility chhod dete hain — par badle me rank full scan ke bajaye logarithmic operation ban jaata hai, jo latency SLO hit karne ka ek hi tareeka hai.
+**Requirement:** "my rank" p99 < 50 ms ~2 lakh QPS pe.
+Yahi decision hai jispe poora design tika hai. Rank asal me "mujhse zyada score wale kitne players" = SQL `SELECT COUNT(*) FROM scores WHERE score > my_score`, jo ek jawab ke liye crores rows scan karta hai — index ke saath bhi 2 lakh QPS pe bahut slow. Redis sorted set bilkul isi ke liye bana: skip list + hash, `ZINCRBY`/`ZREVRANK` O(log N) me, `ZREVRANGE 0 99` O(log N + 100) me. To top 100 = ek `ZREVRANGE board:c123 0 99 WITHSCORES`, neighbours = "rank r lo, phir `ZREVRANGE board r-5 r+5`".
+*Trade-off:* board RAM me (≈ 2 GB/contest) aur SQL ki ad-hoc query flexibility chhodni padti hai — par rank logarithmic ban jaata hai, SLO hit karne ka ek hi tareeka.
 
 ### 9.2 Ties kaise handle karoge?
-**Kaunsi requirement:** jab prize daanv pe ho to ek deterministic, defensible rank.
-Jab paisa juda ho to ties corner case nahi — same score wale do players ko ek rule chahiye, aur sahi rule ek business decision hai, isliye poochho. Agar rule **same score = same rank** (competition ranking) hai, to seedha compute karo: player ka rank `ZCOUNT board (score +inf` + 1 hai, yaani strictly-higher scores ki ginti se ek zyada. Agar rule **jo pehle score tak pahunche wo upar** hai, to tiebreak ko score me hi daalo ek composite se: `score * 10^10 + (MAX_TS - ts)`, taaki equal score pe pehle wala timestamp aage sort ho. Dhyan precision ka — Redis scores doubles hain, sirf 2^53 tak exact — isliye score aur timestamp ranges us budget me rakhne padte hain (millis ki jagah seconds, jaise).
-*Trade-off:* composite approach O(log N) hai par wo precision ceiling hai; `ZCOUNT` approach me precision limit nahi par har rank read pe ek extra Redis call lagta hai.
+**Requirement:** jab prize daanv pe ho to ek deterministic, defensible rank.
+Jab paisa juda ho ties corner case nahi — same-score players ko ek rule chahiye, ek business decision, isliye poochho. **Same score = same rank** (competition ranking) → seedha compute: rank = `ZCOUNT board (score +inf` + 1, strictly-higher ginti se ek zyada. **Jo pehle score tak pahunche wo upar** → tiebreak ko composite score me daalo: `score * 10^10 + (MAX_TS - ts)`, taaki equal score pe pehla timestamp aage sort ho. Dhyan: Redis scores doubles hain, sirf 2^53 tak exact, to score + timestamp ranges us budget me rakho (millis ki jagah seconds).
+*Trade-off:* composite O(log N) par precision ceiling; `ZCOUNT` me precision limit nahi par har rank read pe ek extra Redis call.
 
 ### 9.3 Crores users: sharding
-**Kaunsi requirement:** write burst aur memory scale karna bina rank latency todey.
-Leaderboard ko shard karna zyada data shard karne se mushkil hai, kyunki rank inherently ek global sawal hai. Do schemes hain, har ek ki alag dard. **Hash by `user_id`** writes barabar spread karta hai, par ab global rank ko har shard se count chahiye (scatter-gather) aur top N har shard ke top N ka merge hai — reads mehenge. Iske bajaye **score buckets (range)** — shard 1 me 0–100, shard 2 me 100–500, aur aise — to "my rank" mera local rank + mujhse upar ke saare shards ke cached counts hai, aur top N sirf top shard se aata hai. Pecha ye ki badhta score player ko shards ke beech move karta hai (ek remove + add), aur uneven score distribution skew banata hai, isliye bucket boundaries actual distribution se set karte ho. Scale ke liye ek pragmatic escape hatch: long tail ko **approximate rank** ("top 35%") do aur exact ranks sirf top ~10K ke liye jinhe sach me parwah hai.
-*Trade-off:* har sharding scheme rank queries ko complex banata hai, isliye shard tabhi karo jab ek single node sach me na jhele — 2 GB pe nahi, jo ek node me aaraam se fit hai.
+**Requirement:** write burst + memory scale karna bina rank latency todey.
+Leaderboard shard karna zyada data se mushkil hai kyunki rank inherently global hai. Do schemes. **Hash by `user_id`** writes barabar spread karta hai, par global rank ko har shard se count chahiye (scatter-gather) aur top N har shard ke top N ka merge — reads mehenge. **Score buckets (range)** — shard 1 = 0–100, shard 2 = 100–500, etc. — to "my rank" = local rank + mujhse upar ke shards ke cached counts, aur top N sirf top shard se. Pecha: badhta score player ko shards ke beech move karta hai (remove + add), aur uneven distribution skew banata hai, isliye bucket boundaries actual distribution se set karo. Pragmatic escape hatch: long tail ko **approximate rank** ("top 35%"), exact ranks sirf top ~10K ke liye jinhe parwah hai.
+*Trade-off:* har scheme rank queries complex banata hai, isliye shard tabhi jab ek single node na jhele — 2 GB pe nahi, jo ek node me fit hai.
 
 ### 9.4 Updates ka pipeline, durability aur boards
-**Kaunsi requirement:** exactly-once scoring aur Redis crash ke baad rebuild kar paana.
-Kafka at-least-once hai, to same event do baar deliver ho sakta hai — aur double-counted score galat winner hai. Worker iske khilaf `SET seen:{eventId} NX` se guard karta hai: key pehle se ho to event process ho chuka tha, so skip. Burst me worker ~200 ms ke events bhi batch karta hai aur ek user ke deltas ek pipelined `ZINCRBY` me jodta hai, jo 5 lakh/sec ko ek Redis node ke andar rakhta hai. Durability do tareeke se cover hoti hai: kyunki Cassandra har user ka absolute total rakhta hai, crashed Redis ko `user_scores` scan karke batch-`ZADD` se rebuild karte hain; ya Kafka offset se replay. Kai time windows bas kai keys hain — ek event `global:daily:2026-10-03` aur `global:weekly:2026-W40` dono pe `ZINCRBY` karta hai — aur har board khatam hone ke 7 din baad `EXPIRE` hota hai, pehle S3 me snapshot le ke.
-*Trade-off:* batching ~200 ms freshness leti hai, jo users ko invisible hai, badle me Redis ops 5–10x kam — is scale pe saaf jeet.
+**Requirement:** exactly-once scoring aur Redis crash ke baad rebuild.
+Kafka at-least-once hai, to event do baar aa sakta hai — double-counted score galat winner. Worker `SET seen:{eventId} NX` se guard karta hai: key ho to process ho chuka → skip. Burst me ~200 ms batch karke ek user ke deltas ek pipelined `ZINCRBY` me jodta hai, jo 5 lakh/sec ko ek node ke andar rakhta hai. Durability do tareeke: Cassandra har user ka absolute total rakhta hai, to crashed Redis ko `user_scores` scan + batch-`ZADD` se rebuild; ya Kafka offset se replay. Kai time windows = kai keys — ek event `global:daily:2026-10-03` aur `global:weekly:2026-W40` dono pe `ZINCRBY` — har board end ke 7 din baad `EXPIRE`, pehle S3 snapshot.
+*Trade-off:* batching ~200 ms freshness leti hai (invisible) badle me Redis ops 5–10x kam — saaf jeet.
 
 ## Step 10: Decision table (kya chuna, kyun, kya nahi)
 

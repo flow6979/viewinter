@@ -10,15 +10,15 @@ askedAt: [Dropbox, Google, Microsoft, Amazon, Atlassian]
 
 # Design Dropbox / Google Drive
 
-**Ek line me:** user files upload karta hai, ek device pe edit karta hai, aur wo changes har doosre device pe seconds me dikhte hain — aur unhe doosron ke saath share bhi kar sakta hai. Poori problem do cheezon pe simat jaati hai: **badi files ko efficiently sync karna sirf un bytes ko bhej ke jo sach me badle, aur do devices ek hi file ek saath badlein to koi edit chupchaap lose na ho.**
+**Ek line me:** user files upload karta hai, ek device pe edit karta hai, aur wo changes har doosre device pe seconds me dikhte hain — aur share bhi kar sakta hai. Do mushkil baatein: **badi files ko efficiently sync karna sirf badle bytes bhej ke, aur do devices ek saath same file badlein to koi edit chupchaap lose na ho.**
 
-**Interviewer asal me kya dekhta hai:** kya tum file system ke do aadhe hisson ko alag kar sakte ho — chhota, consistency-critical *metadata* aur bada, sasta *bytes* — aur har ek ko uski sahi jagah rakho. Phir file-sync specifics: chunking + content-hash dedup taaki ek-line change ek gigabyte dobara upload na kare, ek sync protocol jo changes push kare par missed notification se recover kare, optimistic-concurrency conflict handling jo dono edits bachaye, aur versioning jo storage double na kare.
+**Interviewer kya dekhta hai:** file system ke do aadhe alag karna — chhota consistency-critical *metadata* aur bada sasta *bytes* — aur har ek ko sahi jagah rakhna. Phir sync specifics: chunking + content-hash dedup taaki ek-line change ek gigabyte dobara upload na kare, ek push sync jo missed notification se recover kare, optimistic-concurrency conflict handling jo dono edits bachaye, aur versioning jo storage double na kare.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
-"Dropbox design karo" upload, sync, sharing, collaboration, search tak faila hai. Ise chaar core flows tak tango aur real-time collaboration ko saaf chhodo, jo bilkul alag design hai. Neeche har jawab koi decision palatta hai, isliye draw karne se pehle poochho:
+"Dropbox design karo" upload, sync, sharing, collaboration, search tak faila hai — ise chaar core flows tak tango aur real-time collaboration (bilkul alag design) chhodo. Har jawab koi decision palatta hai:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -41,21 +41,21 @@ askedAt: [Dropbox, Google, Microsoft, Amazon, Atlassian]
 
 **Out of scope:** real-time collaborative editing (OT/CRDT), full-text search, previews, billing.
 
-**Non-functional — priority order me.** Order batata hai ki users kya kabhi maaf nahi karenge:
-1. **Durability, sabse upar.** File kabhi lose na ho — log Dropbox ko apni ekmaatra copy ki tarah trust karte hain, isliye bytes S3 me 11 nines pe. Isse upar kuch nahi.
-2. **Metadata consistency.** Commit, rename, aur version operations strongly consistent hon taaki koi edit kabhi chupchaap lose na ho aur conflict kabhi galat resolve na ho. Isiliye metadata transactional SQL hai, eventually-consistent NoSQL nahi.
-3. **Sync latency aur bandwidth.** Doosre devices change < 5 sec me dekhein, aur sirf *badle chunks* wire par jaayein — 1 GB file me ek-line edit poora gigabyte dobara upload na kare. Ye dono milke chunking + push-based sync force karte hain.
-4. **Scale aur availability.** 100M users, ~1 EB data, ~2.5K commits/sec, 99.99% availability, aur offline edits ke dauraan bhi chale. Write rate mamooli hai; data volume bahut bada — jo storage decision saaf-saaf baant deta hai.
+**Non-functional — priority order me:**
+1. **Durability, sabse upar** — file kabhi lose na ho; log Dropbox ko apni ekmaatra copy ki tarah trust karte hain, bytes S3 me 11 nines pe. Isse upar kuch nahi.
+2. **Metadata consistency** — commit, rename, version ops strongly consistent taaki koi edit chupchaap lose na ho aur conflict galat resolve na ho. Isiliye transactional SQL, eventually-consistent NoSQL nahi.
+3. **Sync latency + bandwidth** — doosre devices change < 5s me dekhein, aur sirf *badle chunks* wire par jaayein (1 GB file me ek-line edit poora gigabyte dobara upload na kare). Ye dono chunking + push-based sync force karte hain.
+4. **Scale + availability** — 100M users, ~1 EB data, ~2.5K commits/sec, 99.99%, offline edits ke dauraan bhi chale. Write rate mamooli, data volume bahut bada — storage decision saaf baant deta hai.
 
-**CAP stance:** metadata **CP** hai — primary down ho to writes rukein, conflict galat resolve karne ka risk lene ki jagah, kyunki galat-merge hui file ek chhote write outage se bura hai. Device sync **eventually consistent** hai — ek device lag kar sakta hai, aur cursor guarantee deta hai ki wo aakhir me har change pakad le.
+**CAP stance:** metadata **CP** — primary down → writes rukein, conflict galat resolve karne ke risk ki jagah (galat-merge file chhote outage se bura). Device sync **eventually consistent** — ek device lag kar sakta hai; cursor guarantee deta hai wo aakhir me har change pakad le.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Har number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
+Har number tabhi tak jab tak wo koi decision force na kare:
 
-- **Storage exabyte-scale hai, to bytes blob store me jaate aur dedup apni keemat kamati hai.** 100M users × 10 GB = **~1 EB**. Us size pe bytes ka ekmaatra economical ghar S3 hai, aur kyunki bahut users same files rakhte hain (ek shared PDF, ek popular installer), content-hash **dedup 20–30% bachata hai** — itna bada number ki uski complexity justify ho jaati.
-- **Chunk count ek sharded chunk table force karta hai.** 1 EB ko 4 MB chunks me = **~250 billion chunk rows**. Koi single table wo nahi rakhti, to `chunks` table **hash se sharded** hai. Yahi number batata hai ki chunk metadata file metadata se alag handle hota hai.
-- **Write rate mamooli hai, jo metadata ko SQL pe rakhta hai.** 20M DAU ×~10 changes = **~200M changes/day ≈ 2.5K commits/sec**, har ek user ke 2–3 devices pe fan-out. 2.5K writes/sec sharded SQL ke liye aaram se — to EB data ke bawajood metadata ke liye NoSQL nahi chahiye, aur transactions bach jaati hain.
+- **Storage ~1 EB** (100M users × 10 GB) → bytes ke liye S3; bahut users same files rakhte hain, to content-hash **dedup 20–30% bachata hai** — itna bada ki complexity justify ho jaati.
+- **~250 billion chunk rows** (1 EB ko 4 MB chunks me). Koi single table wo nahi rakhti → `chunks` table **hash se sharded**, file metadata se alag handle.
+- **Write rate ~2.5K commits/sec** (20M DAU × ~10 changes = ~200M/day), har ek 2–3 devices pe fan-out. Sharded SQL ke liye aaram se — to EB data ke bawajood metadata SQL me rehta aur transactions bach jaati hain.
 
 > **Bolo:** "Storage exabyte-scale hai, to bytes blob store me dedup ke saath. Par write rate sirf ~2.5K commits/sec hai, jo mamooli — to metadata sharded SQL me rehta hai jaha mujhe transactions aur uniqueness milti hain."
 
@@ -95,16 +95,14 @@ POST /files/{id}/share   {email, role}                  → 200
 
 ## Step 6: High-level design
 
-Sabse simple cheez pehle banao, phir Step 3 ka har number use todo. Isse interviewer ko dikhta hai ki tum chunking, sharding, aur pub/sub isliye uthate ho kyunki har ek ko kisi requirement ne force kiya.
+Sabse simple cheez se shuru karo, phir Step 3 ka har number use todo:
 
-**v1 — strawman.** Ek Metadata Service Postgres aur S3 ke aage: client poori file ek pre-signed URL se upload karta hai, service use record karti hai, aur har device `/changes?cursor=` **poll** karke pata lagata hai kya naya hai. Ye chhote user base ke liye chalta hai — theek shuruaat. Ab ise ek-ek requirement se todo:
+**v1 — strawman.** Ek Metadata Service Postgres aur S3 ke aage: client poori file ek pre-signed URL se upload karta hai, service record karti hai, har device `/changes?cursor=` **poll** karta hai. Chhote user base ke liye chalta hai. Ab ise todo:
 
-1. **Ek-line edit poori file dobara upload karta hai.** File ko ek blob maanna matlab koi bhi change sab kuch dobara bhejta hai — 1 GB file pe home connection par na-manzoor, aur dedup namumkin. → Client pe files ko **4 MB content-hashed chunks** me baanto. Ek commit bas chunk hashes ki ordered list hai, to sirf wahi chunks upload hote jo sach me badle, aur ek jaise chunks (users ke paar bhi) ek baar store hote hain.
-2. **100M devices ka polling khud par DDoS hai.** 100M devices har 30 sec poll karein = ~3M bekaar requests/sec, lagbhag sab "kuch naya nahi" lautati. → **Push** pe palto: ek **Notification Service** per device long-poll/WebSocket hold karti hai, aur commit ke baad Metadata Service **Redis pub/sub** pe `PUBLISH user:7` karti hai taaki theek wahi node jage jo us user ka connection hold kiye hai. Missed notification harmless hai kyunki cursor phir bhi sab pakad leta hai.
-3. **1 EB aur 250B chunk rows ek database se bade ho jaate hain.** Koi single SQL instance wo nahi rakhta. → **Metadata shard karo** (file tree owner se, chunk table hash se), transactions ek shard ke andar rakhte hue taaki rename ya move atomic rahe.
-4. **Har request pe ACL parent-chain walk mehenga hai.** Permission inherited folder permissions pe depend karti hai, to har request tree me 5–10 levels upar walk karega. → **ACL parent chain aur hot folder listings Redis me** cache karo, permission change pe invalidate.
-
-Isi reasoning se ye architecture banta hai:
+1. **Ek-line edit poori file dobara upload karta hai** (aur dedup namumkin) → client pe files ko **4 MB content-hashed chunks** me baanto. Ek commit chunk hashes ki ordered list hai, to sirf badle chunks upload hote, aur ek jaise chunks (users ke paar bhi) ek baar store hote hain.
+2. **100M devices ka polling khud par DDoS hai** (~3M bekaar req/sec) → **push** pe palto: ek **Notification Service** per device long-poll/WebSocket hold karti hai, aur commit ke baad Metadata Service **Redis pub/sub** pe `PUBLISH user:7` karti hai taaki us user ka node jage. Missed notification harmless — cursor phir bhi sab pakad leta hai.
+3. **1 EB aur 250B chunk rows ek DB se bade ho jaate hain** → **metadata shard karo** (file tree owner se, chunk table hash se), transactions ek shard ke andar taaki rename/move atomic rahe.
+4. **Har request pe ACL parent-chain walk mehenga hai** (5–10 levels) → **ACL parent chain + hot folder listings Redis me** cache karo, permission change pe invalidate.
 
 ```mermaid
 flowchart LR
@@ -119,17 +117,9 @@ flowchart LR
   NS -- "long poll / WebSocket" --> C
 ```
 
-**Ek edit ko diagram me chalao:**
-1. **Upload (write).** Client ek sync agent hai: file watch karta hai, change ko 4 MB chunks me baantta hai, aur har ek ko hash karta hai. Metadata Service (gateway se) se poochhta hai kaunse hashes naye hain, *sirf unke* liye pre-signed URLs leta hai, aur naye chunks **seedha S3** me daalta hai. Phir Metadata Service ek transaction me **commit** karti hai — chunk rows, ek nayi version row, aur ek `change_log` entry. `change_log` sync ka durable source of truth hai.
-2. **Fan-out notify.** Commit ke theek baad Metadata Service Redis pub/sub pe `PUBLISH user:7` karti hai. Jis Notification Service node ne us user ke doosre devices ke connections hold kiye hain wo jaag kar unhe "kuch badla" bata deta hai.
-3. **Sync (read).** Doosra device `GET /changes?cursor=` karta hai; Metadata Service us cursor ke baad ki har `change_log` entry lautati hai, aur client sirf badle chunks S3 se kheenchta hai. Agar push miss hui (device offline, flaky network), agli cursor call phir bhi sab lautati hai — notification ek optimisation hai, cursor guarantee hai.
-4. **Permission check.** Har request pe Metadata Service pehle Redis me ACL parent chain dekhti hai, aur miss pe DB se walk karke cache karti hai.
+**Flow:** Upload (write) → client (ek sync agent) change ko 4 MB chunks me baantta hai, har ek hash karta, Metadata Service se poochhta kaunse hashes naye hain, *sirf unke* liye pre-signed URLs leta, naye chunks **seedha S3** me daalta hai; phir Metadata Service ek transaction me chunk rows + nayi version row + `change_log` entry **commit** karti hai (`change_log` sync ka durable source of truth). Fan-out notify → commit ke theek baad Redis pub/sub pe `PUBLISH user:7` us user ke doosre devices wale Notification node ko jagata hai. Sync (read) → doosra device `GET /changes?cursor=` karta hai, cursor ke baad ki har `change_log` entry leta, aur sirf badle chunks S3 se kheenchta hai; push miss hui to agli cursor call phir bhi sab lautati hai — notification optimisation, cursor guarantee. Permission check → Metadata Service pehle Redis me ACL parent chain dekhti, miss pe DB se walk karke cache karti hai.
 
-**Kya kahan rehta hai, aur kyun:**
-- **S3 block storage** — actual file chunks, hash se content-addressed. ~1 EB pe yahi ekmaatra economical ghar hai, aur content-addressing hi dedup free me deti hai.
-- **Metadata DB (sharded SQL)** — file tree, chunk rows, `file_versions`, `shares` ACL, aur `change_log`. Ye source of truth hai, aur SQL isliye kyunki commits, renames, aur conflict checks ko transactions chahiye.
-- **change_log** — per-user ordered changes jin par cursor chalta hai; asal me sync ka outbox, commit ke same transaction me likha taaki wo reality se kabhi na bhatke.
-- **Redis** — do kaam: sahi notification node jagane ke liye pub/sub channels, aur ACL parent chain aur hot folder listings ke liye cache taaki permission checks har baar tree na walk karein.
+**Kya kahan rehta hai:** **S3 block storage** = file chunks, hash se content-addressed — ~1 EB pe ekmaatra economical ghar, content-addressing dedup free deti hai. **Metadata DB (sharded SQL)** = file tree, chunk rows, `file_versions`, `shares` ACL, `change_log` — source of truth; SQL kyunki commits/renames/conflict checks ko transactions chahiye. **change_log** = per-user ordered changes jin par cursor chalta, commit txn me likha taaki reality se kabhi na bhatke. **Redis** = sahi notification node jagane ko pub/sub channels + ACL parent chain aur hot folder listings ke liye cache.
 
 ## Step 7: Main flow: file edit aur doosre device pe sync
 
@@ -157,7 +147,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
-Har data ka access pattern likho, aur usse sahi store apne aap niklega:
+Har data ka access pattern likho; store apne aap niklega:
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -177,30 +167,30 @@ shares(file_id, user_id, role, PRIMARY KEY(file_id, user_id))
 change_log(user_id, seq, file_id, version, op, PRIMARY KEY(user_id, seq))
 ```
 
-Do sharding keys, jaan-boojh ke: **file tree `owner_id` se sharded** hai (to move ya rename ek single-shard transaction rahe — Dropbox ka Edgestore MySQL pe yahi karta hai), jabki **`chunks` table hash se sharded** hai kyunki uski 250B rows kisi ek owner ki nahi hain. Is split ka ek nateeja: `ref_count` file ke commit transaction ke andar update nahi ho sakta (wo alag shard pe hai), isliye GC use ek hint maanta hai aur delete se pehle **re-verify** karta hai. `change_log` per user ek monotonic `seq` rakhta hai, commit ke transaction me likha, aur device ka cursor bas aakhri `seq` hai jo usne dekha.
+Do sharding keys, jaan-boojh ke: **file tree `owner_id` se sharded** (to move/rename ek single-shard transaction rahe — Dropbox ka Edgestore MySQL pe yahi karta hai), **`chunks` table hash se sharded** kyunki uski 250B rows kisi ek owner ki nahi. Nateeja: `ref_count` file ke commit txn me update nahi ho sakta (alag shard), isliye GC use hint maanta aur delete se pehle **re-verify** karta hai. `change_log` per user ek monotonic `seq` rakhta, commit txn me likha, aur device ka cursor bas aakhri dekha `seq`.
 
-**Sab kuch ek database me — ya NoSQL me — kyun nahi?** Bytes aur metadata ke ulte shapes hain. Bytes exabytes immutable blobs hain jo hash se fetch hote — S3 hi ekmaatra economical ghar hai, aur unhe DB me daalna use barbaad karega. Metadata chhota hai par use asli transactions chahiye: ek move/rename kai rows atomically chhuta hai, filenames folder ke andar unique hone chahiye, aur conflict detection ek conditional update pe tiki hai — ye sab ek wide-column NoSQL (multi-row transactions kamzor) nahi de sakta, to tum theek wo guarantees kho dete jo silent data loss rokti hain. To bytes S3 me aur metadata sharded SQL me, har ek apne workload se matched.
+**Ek database me — ya NoSQL me — kyun nahi?** Ulte shapes. Bytes exabytes immutable blobs hain jo hash se fetch hote — S3 hi economical ghar; DB me daalna use barbaad karega. Metadata chhota par asli transactions chahiye: ek move/rename kai rows atomically chhuta, filenames folder me unique hone chahiye, aur conflict detection ek conditional update pe tiki — ye sab wide-column NoSQL (multi-row txns kamzor) nahi deta, to tum theek wo guarantees kho dete jo silent data loss rokti hain. Bytes S3 me, metadata sharded SQL me, har ek apne workload se matched.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 Chunking + dedup + delta sync
 **Kaunsi requirement:** sirf badle bytes bhejna, aur 50 GB upload resume karna.
 
-Problem bandwidth ka hai: har edit pe poori file dobara upload karna fizool hai, aur 50 GB upload ek request nahi ho sakti. Approach hai har file ko **4 MB chunks** me baantna aur har ek ko SHA-256 se hash karna, to ek version bas *chunk hashes ki ordered list* hai. Ab 1 GB file me ek-line change sirf ek chunk chhuta hai, to sirf wahi chunk upload hota hai; aur agar chunk ka hash pehle se `chunks` table me hai (kisi aur user se bhi), to wo poori tarah skip ho jaata hai — ye **cross-user dedup** free me. Jo subtle khaami bolni chahiye wo hai **fixed-size chunking**: shuru me ek byte daalne se har boundary shift ho jaati hai, to har chunk naya lagta hai. Fix hai **content-defined chunking** (ek Rabin rolling hash jo boundaries content se chunta hai), to ek insert sirf aas-paas ke chunks badalta hai. Security angle bhi flag karne layak: cross-user dedup *file maujood hai ya nahi* leak kar sakta hai, isliye sensitive setups per-user dedup pe gir jaate hain.
+Har edit pe poori file dobara upload karna fizool hai, aur 50 GB upload ek request nahi ho sakti. Har file ko **4 MB chunks** me baanto, har ek SHA-256 se hash karo, to ek version bas *chunk hashes ki ordered list* hai. 1 GB file me ek-line change sirf ek chunk chhuta, to sirf wahi upload hota; aur jis chunk ka hash pehle se `chunks` table me hai (kisi aur user se bhi) wo skip ho jaata — ye **cross-user dedup** free. Subtle khaami bolni chahiye: **fixed-size chunking** — shuru me ek byte daalne se har boundary shift, to har chunk naya lagta. Fix: **content-defined chunking** (ek Rabin rolling hash jo boundaries content se chunta), to ek insert sirf aas-paas ke chunks badalta. Security angle: cross-user dedup *file maujood hai ya nahi* leak kar sakta, isliye sensitive setups per-user dedup use karte hain.
 
-*Trade-off:* zyada client CPU (hashing) aur 250-billion-row chunk table, badle me badi bandwidth aur storage bachat.
+*Trade-off:* zyada client CPU (hashing) + 250-billion-row chunk table, badle me badi bandwidth/storage bachat.
 
 ### 9.2 Sync: devices ko kaise pata chale?
-**Kaunsi requirement:** changes < 5 sec me dikhein, koi change kabhi miss na ho — chahe notification miss ho jaye.
+**Kaunsi requirement:** changes < 5s me dikhein, koi change kabhi miss na ho — chahe notification miss ho jaye.
 
-Problem ye hai ki polling scale nahi karta: 100M devices har 30 sec poll karein = ~3M requests/sec, lagbhag sab "kuch naya nahi" lautati. Approach hai **long polling** — device `GET /changes?cursor=X` karta hai aur server use change (ya ~60 sec) tak hold karta hai, jo firewall-friendly hai aur Dropbox yahi use karta hai (mobile/web pe WebSocket). Zaroori baat: notification sirf "*kuch* badla" kehta hai; device phir asli changes **cursor** se `/changes` se laata hai. Yahi alagaav ise robust banata hai: agar device offline tha ya push lost hui, agli cursor call uske aakhri `seq` ke baad ka sab lautati hai. Shared folder me change bas har member ko publish kar deta hai.
+Polling scale nahi karta (100M devices × har 30s ≈ 3M req/sec, lagbhag sab "kuch naya nahi"). **Long polling** — device `GET /changes?cursor=X` karta aur server use change (ya ~60s) tak hold karta hai, firewall-friendly aur Dropbox yahi use karta hai (mobile/web pe WebSocket). Notification sirf "*kuch* badla" kehta; device phir asli changes **cursor** se `/changes` se laata hai. Yahi alagaav ise robust banata: device offline tha ya push lost hui to agli cursor call aakhri `seq` ke baad ka sab lautati hai. Shared folder me change har member ko publish ho jaata hai.
 
-*Trade-off:* tum lakhon open connections hold karte ho (stateful notification nodes), par request volume ~100x kam aur sub-5-sec sync milti hai.
+*Trade-off:* lakhon open connections (stateful notification nodes), par request volume ~100x kam aur sub-5s sync.
 
 ### 9.3 Conflict handling
 **Kaunsi requirement:** hard NFR — koi edit kabhi chupchaap lose na ho.
 
-Problem ye hai ki do devices ek hi file edit karein jab dono offline hon, phir dono sync karein. Approach hai **optimistic concurrency**: commit apna `baseVersion` carry karta hai jis par shuru kiya, aur server use ek conditional update se apply karta hai — `UPDATE files SET latest_version=5 WHERE id=42 AND latest_version=4`. Pehla commit jeet jaata hai; doosra 0 rows chhuta hai aur **409 conflict** paata hai. Ek winner chun ke loser phenk dene (jo data kho dega) ki jagah, haarne wali edit ek alag file me bachati hai — **"report (Vaibhav's conflicted copy).docx"** — aur user khud reconcile karta hai. (Sach me real-time co-editing bilkul alag problem hai, OT/CRDT se solve — dekho [Google Docs](../02-questions/t2-19-google-docs.md).)
+Do devices offline same file edit karein, phir dono sync karein. **Optimistic concurrency**: commit apna `baseVersion` carry karta, server use ek conditional update se apply karta — `UPDATE files SET latest_version=5 WHERE id=42 AND latest_version=4`. Pehla commit jeet; doosra 0 rows chhuta aur **409 conflict**. Loser phenk dene (data loss) ki jagah, use ek alag file me bachao — **"report (Vaibhav's conflicted copy).docx"** — user khud reconcile karta hai. (Sach me real-time co-editing alag problem hai, OT/CRDT se solve — dekho [Google Docs](../02-questions/t2-19-google-docs.md).)
 
 ```mermaid
 flowchart LR
@@ -215,9 +205,9 @@ flowchart LR
 ### 9.4 Versioning, sharing, pre-signed URLs
 **Kaunsi requirement:** durability + 30 din history bina storage double kiye.
 
-Problem hai history ko sasta rakhna. Kyunki ek version bas ek chunk list hai aur chunks share hote hain, ek **naya version saare unchanged chunks reuse karta hai** aur sirf naye store karta hai — to 30 din ki history lagbhag kuch nahi kharchti. Jin chunks ka `ref_count` 0 ho jaata hai aur 30 din purane ho jaate hain unhe **GC** reclaim karta hai. **Sharing** `shares` ACL me ek entry hai, children parent ki permissions inherit karte hain (parent-chain check, Redis me cached). Downloads aur uploads **pre-signed S3 URLs** use karte hain jo sirf permission check ke baad milti hain, chhota 15-min TTL ke saath; public link bas ek random, un-guessable token hai.
+Kyunki ek version bas ek chunk list hai aur chunks share hote hain, ek **naya version saare unchanged chunks reuse karta** aur sirf naye store karta hai — to 30 din history lagbhag kuch nahi kharchti. Jin chunks ka `ref_count` 0 ho jaata aur 30 din purane ho jaate unhe **GC** reclaim karta hai. **Sharing** `shares` ACL me ek entry hai, children parent ki permissions inherit karte (parent-chain check, Redis me cached). Downloads/uploads **pre-signed S3 URLs** use karte hain jo sirf permission check ke baad milti, 15-min TTL; public link ek random un-guessable token hai.
 
-*Trade-off:* inherited ACL checks compute karna mehenga hai, to wo cached hote hain — matlab share revoke hote hi cache invalidate karna zaroori hai, warna hataya gaya user TTL tak access rakhta hai.
+*Trade-off:* inherited ACL checks mehenge hain, to cached hote hain — share revoke hote hi invalidate karna zaroori, warna hataya gaya user TTL tak access rakhta hai.
 
 ## Step 10: Decision table (kya chuna, kyun, kya nahi)
 

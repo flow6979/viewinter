@@ -18,7 +18,7 @@ askedAt: [Stripe, Amazon, Razorpay, PhonePe, Paytm, Uber]
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-A "payment system" can mean a dozen things, and the wrong assumption wastes the whole interview. Each answer below changes the architecture, so settle them before you draw:
+"Payment system" can mean a dozen things; the wrong assumption wastes the interview. Each answer changes the architecture:
 
 | You ask | Typical answer | Why it changes the design |
 |---|---|---|
@@ -42,23 +42,21 @@ A "payment system" can mean a dozen things, and the wrong assumption wastes the 
 
 **Out of scope:** fraud engine, FX, payout details, our own acquiring.
 
-**Non-functional — in priority order.** This order is the spine of every later decision, so state it deliberately:
-1. **Correctness above all.** Money must have an exactly-once *effect* — never a double charge — and the ledger's debits must always equal its credits. Everything else bends to this.
-2. **Consistency.** The payment state and the ledger must be strongly consistent (you cannot read a balance that's "mostly right"); webhooks and analytics can be eventual (seconds late is fine).
-3. **Durability + audit.** Ledger entries are immutable and never deleted — a regulator may ask about a transaction years later.
-4. **Availability.** 99.99% on create/confirm, but **fail-safe when in doubt**: if we can't be sure, we decline rather than risk charging. A failed payment is recoverable; a wrong charge is not.
-5. **Latency + scale.** API p99 < 300 ms excluding PSP time, 10M payments/day, peak ~1.2K TPS. Notice this sits *below* correctness — we'd rather be slow than wrong.
-6. **Security.** PCI DSS; card data tokenized so it never touches our main system.
+**Non-functional — in priority order** (the spine of every later decision):
+1. **Correctness above all** — money has an exactly-once *effect* (never a double charge) and ledger debits always equal credits. Everything else bends to this.
+2. **Consistency** — payment state + ledger strongly consistent (no "mostly right" balance); webhooks and analytics can be eventual.
+3. **Durability + audit** — ledger entries immutable, never deleted; a regulator may ask years later.
+4. **Availability** — 99.99% on create/confirm, but **fail-safe when in doubt**: decline rather than risk charging. A failed payment is recoverable; a wrong charge is not.
+5. **Latency + scale** — API p99 < 300 ms excl. PSP time, 10M payments/day, peak ~1.2K TPS. Sits *below* correctness — rather slow than wrong.
+6. **Security** — PCI DSS; card data tokenized, never touches our main system.
 
 **CAP choice:** the state and ledger are **CP**. During a partition we'd rather fail the write (an idempotent retry is safe) than serve or record a wrong balance.
 
 ## Step 3: Estimation — only the numbers that change the design
 
-Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
-
-- **Throughput is small — which is itself the key insight.** 10M payments/day is only **~115 TPS average**, and even a 10x sale peak is **~1,200 TPS**. With ~5–10 DB writes per payment (intent, attempts, ledger entries, outbox) that's ~10K writes/sec at peak — comfortably one large Postgres primary. So the usual "NoSQL + Kafka for scale" reflex is *wrong* here: nothing forces us off SQL, and the moment we're off SQL we lose the ACID guarantees that make the ledger correct. We shard by `merchant_id` only when volume eventually demands it.
-- **The ledger is the thing that actually grows.** At ~4 entries per payment that's 40M rows/day, roughly 15B/year. It's append-only, so monthly partitions keep it manageable — but it's why we plan for sharding, not throughput.
-- **The PSP is slow and that reshapes the flow.** A PSP call takes 1–5 seconds, sometimes 30+. You cannot hold a request thread open that long at any volume, so the flow has to be **async + webhooks** — we accept, return PROCESSING, and learn the outcome later.
+- **Throughput is small — the key insight.** 10M payments/day = **~115 TPS avg**, 10x sale peak = **~1,200 TPS**. At ~5–10 DB writes/payment that's ~10K writes/sec peak — one large Postgres primary. So the "NoSQL + Kafka for scale" reflex is *wrong*: nothing forces us off SQL, and off SQL we lose the ACID that keeps the ledger correct. Shard by `merchant_id` only when volume eventually demands.
+- **The ledger is what actually grows.** ~4 entries/payment = 40M rows/day ≈ 15B/year. Append-only → monthly partitions; this is why we plan for sharding, not throughput.
+- **The PSP is slow → reshapes the flow.** A PSP call takes 1–5s, sometimes 30+. Can't hold a thread open that long → **async + webhooks**: accept, return PROCESSING, learn the outcome later.
 
 > **Say:** "The throughput is small, so I deliberately stay on SQL with ACID — the problem here is correctness, not scale, and leaving SQL would throw away exactly the guarantees I need."
 
@@ -101,17 +99,17 @@ Outgoing: POST merchant.webhook_url {event: payment.succeeded, intentId}  (HMAC 
 
 ## Step 6: High-level design
 
-The clearest way to design this live is to build the simplest thing that works, then let each requirement knock it over. That shows the interviewer you add a component only when a concrete need demands it.
+Start with the simplest thing that works, then let each requirement knock it over.
 
-**v1 — the strawman.** A Payment Service, one Postgres, and a synchronous call to one PSP. This handles FR1–FR3 at small scale, and it's a fine starting point. Now break it, one requirement at a time:
+**v1 — strawman.** A Payment Service, one Postgres, a synchronous call to one PSP. Handles FR1–FR3 at small scale. Now break it:
 
-1. **Storing card data drags the whole system into PCI scope.** If the card number flows through our servers, *everything* is in PCI audit scope. → Send the card from the browser straight to a **Token Vault**; the rest of the system only ever sees `tok_abc`.
-2. **The PSP takes 1–30 seconds — a sync call can't survive that.** Holding threads open that long collapses under load. → Make the PSP call **async**: accept the payment, return PROCESSING, and learn the result via a **webhook**, with a **status poller** as a backstop for missed webhooks.
-3. **The merchant must be told reliably, and their endpoint may be down for hours.** A plain HTTP call after commit is lost if we crash between the two. → Write the event to an **outbox** in the same transaction, then relay it through **SQS** with retries (up to 72 hr) and a DLQ.
-4. **One PSP's outage becomes our outage.** 99.99% is impossible on a single vendor. → Put a **PSP Adapter + Router** in front that can fail over between Razorpay / PayU / Cashfree (9.7).
+1. **Storing card data drags everything into PCI scope.** → Send the card from the browser straight to a **Token Vault**; the rest only sees `tok_abc`.
+2. **PSP takes 1–30s — a sync call can't survive it.** → Make the PSP call **async**: accept, return PROCESSING, learn the result via **webhook**, with a **status poller** backstop for missed webhooks.
+3. **Merchant must be told reliably, their endpoint may be down for hours.** A plain HTTP call after commit is lost on crash. → Write the event to an **outbox** in the same transaction, relay via **SQS** with retries (up to 72 hr) + DLQ.
+4. **One PSP's outage becomes ours.** → A **PSP Adapter + Router** that fails over between Razorpay / PayU / Cashfree (9.7).
 5. **Finance must prove no money went missing.** → A daily **Reconciliation job** matches the PSP's settlement file against our ledger.
 
-Throughput never breaks v1 — at ~1.2K TPS one Postgres primary is plenty. That reasoning produces this architecture:
+Throughput never breaks v1 — at ~1.2K TPS one Postgres primary is plenty. That produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -130,23 +128,11 @@ flowchart LR
   RE --> DB
 ```
 
-**Walk one request through it:**
-1. **Tokenize.** `Customer checkout` sends the raw card straight to the `Token Vault` (a separate PCI network) and gets back `tok_abc`. The card number never touches the merchant server or the rest of our system — which is exactly what keeps PCI scope small.
-2. **Charge (write).** `Merchant backend` → `API Gateway` → `Payment Service`. In **one Postgres transaction** the service writes the intent row, the ledger entries, and an outbox row (idempotent on `txn_id`), then calls the `PSP` asynchronously through the `PSP Adapter + Router`. Because the ledger and the state change commit together, a crash can never leave "SUCCEEDED but ledger missing".
-3. **Confirm (async).** The `PSP` later sends a `webhook` → `Webhook Ingest` verifies the signature, dedups on `psp_event_id`, and hands it to `Payment Service`, which moves the intent to SUCCEEDED/FAILED. If the webhook never arrives, a status poller resolves it.
-4. **Merchant notify.** The `Outbox relay worker` reads committed outbox rows and pushes them to `SQS merchant-events` → the `Merchant Webhook Dispatcher` delivers to the merchant with retries; after exhaustion the event lands in the `DLQ` and the merchant can still poll `GET`.
-5. **Reconcile.** A daily `Reconciliation job` reads the `S3 PSP settlement files` and matches every row against the `Postgres` ledger — the last safety net that catches a missed webhook or an unresolved timeout.
+**Flow:** `Customer checkout` sends the raw card straight to the `Token Vault` (separate PCI network), gets `tok_abc` — the card never touches the merchant server or our system. Charge: `Merchant backend` → `API Gateway` → `Payment Service`, which in **one Postgres transaction** writes the intent row, ledger entries, and an outbox row (idempotent on `txn_id`), then calls the `PSP` async via the `PSP Adapter + Router` — so a crash can never leave "SUCCEEDED but ledger missing". Confirm: the `PSP` later sends a `webhook` → `Webhook Ingest` verifies signature, dedups on `psp_event_id`, hands to `Payment Service` → SUCCEEDED/FAILED; if no webhook, the status poller resolves it. Notify: `Outbox relay` reads committed rows → `SQS merchant-events` → `Merchant Webhook Dispatcher` delivers with retries, then `DLQ` (merchant can still poll `GET`). Reconcile: daily `Reconciliation job` matches `S3 PSP settlement files` against the ledger — the last safety net.
 
-**What lives where, and why:**
-- **Token Vault** — the raw card number, isolated in the PCI zone. Everything outside sees only the token, so the expensive PCI audit covers one small service instead of the whole platform.
-- **Payment Service + ledger module** — the state machine, idempotency checks, and ledger writes live *together* precisely so the ledger entry and the SUCCEEDED transition share one commit. We split the ledger into its own service only when volume (~15B rows/yr) forces it, and even then via outbox + a unique `txn_id`, never a distributed write.
-- **Postgres** — the source of truth. Chosen for ACID and unique constraints (the idempotency key, `psp_ref`), which are what actually prevent double charges; ~10K writes/sec peak fits one primary.
-- **PSP Adapter + Router** — a common interface over multiple PSPs, with success-rate routing and failover, so no single vendor's outage is ours (9.7).
-- **Webhook Ingest** — kept separate so a sale-peak burst of PSP callbacks can't slow the merchant-facing API; it verifies the signature, dedups, and returns 200 fast.
-- **Outbox relay + SQS** — ~2–3K msgs/sec with one consumer, where SQS's built-in per-message retry + DLQ is exactly right. (*Honest note:* we'd reach for Kafka only when 4–5 consumers like fraud and analytics need the same stream with replay.)
-- **S3 PSP settlement files + Reconciliation job** — the PSP's daily file is the independent source of truth we check ourselves against.
+**What lives where:** **Token Vault** — raw card isolated in PCI zone; everything outside sees only the token, so the PCI audit covers one small service. **Payment Service + ledger module** — state machine, idempotency, ledger writes live *together* so the ledger entry and the SUCCEEDED transition share one commit; split the ledger out only when ~15B rows/yr forces it, and then via outbox + unique `txn_id`, never a distributed write. **Postgres** — source of truth; ACID + unique constraints (idempotency key, `psp_ref`) prevent double charges; ~10K writes/sec peak fits one primary. **PSP Adapter + Router** — common interface over PSPs, success-rate routing + failover (9.7). **Webhook Ingest** — separate so a callback burst can't slow the merchant API; verify, dedup, fast 200. **Outbox relay + SQS** — ~2–3K msgs/sec, one consumer; SQS's per-message retry + DLQ is exactly right. (*Honest note:* Kafka only when 4–5 consumers like fraud/analytics need the stream with replay.) **S3 settlement files + Reconciliation** — the PSP's daily file is the independent source of truth.
 
-**Requirement → component map:** FR1 → Payment Service, Postgres, outbox/SQS/Dispatcher. FR2 → Vault, PSP Adapter, Webhook Ingest. FR3 → ledger reverse entries. FR4 → ledger + Recon.
+**Requirement → component:** FR1 → Payment Service, Postgres, outbox/SQS/Dispatcher. FR2 → Vault, PSP Adapter, Webhook Ingest. FR3 → ledger reverse entries. FR4 → ledger + Recon.
 
 ## Step 7: Main flow: card payment
 
@@ -174,7 +160,7 @@ Webhook missed → **status poller** calls `GET status(a1)` every 1–5 min.
 
 ## Step 8: Data model & DB choice
 
-Start from what each piece of data is used for, and the store falls out — and here almost everything lands in one place on purpose:
+Start from what each piece of data is used for; here almost everything lands in one place on purpose:
 
 | Data | Access pattern | Store | Why this store |
 |---|---|---|---|
@@ -194,28 +180,28 @@ ledger_entries(id PK, txn_id, account_id, direction DEBIT|CREDIT, amount BIGINT,
 outbox(id PK, aggregate_id, event_type, payload, published BOOL)
 ```
 
-- **Postgres** (or MySQL) for everything transactional. Money is stored as **BIGINT in paise** (₹500 = 50000), never a float — floats introduce rounding errors, and you can't round money.
-- The ledger lives in the *same* DB so a single transaction covers both the status change and its entries; monthly partitions keep the 15B-rows/year table manageable. When one primary is finally too small, shard by `merchant_id`.
-- The relay reads `published=false` rows, pushes to SQS, and marks them; a crash can resend, so the dispatcher dedups by event id.
+- **Postgres** (or MySQL) for everything transactional. Money is **BIGINT in paise** (₹500 = 50000), never a float — floats round, and you can't round money.
+- The ledger lives in the *same* DB so one transaction covers the status change and its entries; monthly partitions keep the 15B-rows/year table manageable. Shard by `merchant_id` when one primary is finally too small.
+- The relay reads `published=false` rows, pushes to SQS, marks them; a crash can resend, so the dispatcher dedups by event id.
 
-**Why not reach for NoSQL or split the ledger into its own DB?** Because the entire value of this system is that the ledger entry and the SUCCEEDED transition commit *together*. The moment the ledger lives in a different store — Cassandra, DynamoDB, or even a separate Postgres — you need a distributed transaction or a saga just to keep money consistent, and a crash in between can leave a payment marked succeeded with no ledger record (or the reverse). Keeping it all in one ACID database makes that class of bug structurally impossible. The only data that leaves Postgres is the settlement files, which are read-only, bulk, and belong on cheap S3.
+**Why not NoSQL or a separate ledger DB?** The whole value is that the ledger entry and the SUCCEEDED transition commit *together*. The moment the ledger lives elsewhere (Cassandra, DynamoDB, even a separate Postgres) you need a distributed transaction or saga, and a crash in between can leave a payment succeeded with no ledger record (or the reverse). One ACID DB makes that bug structurally impossible. Only the read-only bulk settlement files leave Postgres — those belong on cheap S3.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
 ### 9.1 Idempotency: how will you stop a double charge?
-**Requirement it serves:** an exactly-once effect despite retries.
-Retries are not an edge case here — a timeout *always* makes the client retry, so the system must make a repeated request harmless. We do it in layers, each closing a window the previous one can't:
-1. The caller's `Idempotency-Key` becomes a unique insert on `(merchant_id, key)`. If it's new, we process and save the response at the end.
-2. A unique violation means we've seen this key — so we branch on its status: `IN_PROGRESS` returns 409 "retry later", `DONE` returns the **saved response** (so the retry sees the original result), and a different request-body hash on the same key returns 422 (the client reused a key for a different payment).
-3. We pass our `attempt_id` to the PSP as *its* idempotency key, so even our own retry to the PSP can't double charge at the PSP.
-4. The PSP's webhooks can also duplicate, so `psp_event_id` is unique and transitions are idempotent (SUCCEEDED → SUCCEEDED is a no-op).
+**Requirement:** an exactly-once effect despite retries.
+A timeout *always* makes the client retry, so a repeated request must be harmless. Layers, each closing a window the previous can't:
+1. Caller's `Idempotency-Key` → unique insert on `(merchant_id, key)`. If new, process and save the response at the end.
+2. Unique violation = seen before → branch on status: `IN_PROGRESS` → 409 "retry later", `DONE` → the **saved response**, a different request-body hash on the same key → 422 (key reused for a different payment).
+3. Pass our `attempt_id` to the PSP as *its* idempotency key, so even our own retry to the PSP can't double charge.
+4. PSP webhooks can duplicate → `psp_event_id` unique, transitions idempotent (SUCCEEDED → SUCCEEDED is a no-op).
 
 > **Say:** "Exactly-once *delivery* is impossible; at-least-once retries plus idempotent processing give an exactly-once *effect*, which is what actually matters for money."
 
 **Trade-off:** one extra write per request, and idempotency keys kept for 24 hr–7 days.
 
 ### 9.2 Payment state machine
-**Requirement it serves:** correctness under timeouts.
+**Requirement:** correctness under timeouts.
 ```mermaid
 flowchart LR
   CR["CREATED"] --> PR["PROCESSING"]
@@ -228,33 +214,33 @@ flowchart LR
   UN --> FA
   SU --> RF["REFUNDED / PARTIALLY_REFUNDED"]
 ```
-- Transitions only move along allowed edges, enforced in the WHERE clause: `UPDATE ... SET status='SUCCEEDED' WHERE id=? AND status IN ('PROCESSING','UNKNOWN')`. That's optimistic and race-safe — two webhooks can't both "win".
-- The state that earns its keep is **UNKNOWN**: a timeout is not a failure. Treating a timeout as FAILED and retrying is how you double charge. So on a timeout we go to UNKNOWN, charge nothing new, and let the poller or recon resolve it to SUCCEEDED/FAILED.
+- Transitions only move along allowed edges, enforced in the WHERE clause: `UPDATE ... SET status='SUCCEEDED' WHERE id=? AND status IN ('PROCESSING','UNKNOWN')` — optimistic and race-safe, two webhooks can't both win.
+- The state that earns its keep is **UNKNOWN**: a timeout is not a failure. Treating a timeout as FAILED and retrying is how you double charge. On a timeout → UNKNOWN, charge nothing new, let the poller or recon resolve to SUCCEEDED/FAILED.
 
 **Trade-off:** UNKNOWN can take minutes to resolve, during which the customer sees "processing".
 
 ### 9.3 Double-entry ledger
-**Requirement it serves:** the ledger is never wrong, and every rupee is auditable.
-The ledger is the system's source of financial truth, so it's built on one invariant: every money movement is a **txn** with at least two entries, and the debits always equal the credits. A successful ₹500 card payment, for example, posts `debit psp_clearing 500, credit merchant_payable 490, credit fees_revenue 10` — the money that arrives is fully accounted for across the merchant's balance and our fee revenue. A refund never edits the old rows; it writes **reversing entries**, which preserves the full audit trail. A balance is then just the sum of entries (optionally kept in a materialized table updated in the same transaction). A nightly job re-checks the invariant — debit = credit per txn, and the whole system nets to zero — and alerts if anything is off.
+**Requirement:** the ledger is never wrong, every rupee auditable.
+One invariant: every money movement is a **txn** with ≥2 entries, debits always equal credits. A successful ₹500 card payment posts `debit psp_clearing 500, credit merchant_payable 490, credit fees_revenue 10` — the arriving money is fully accounted across the merchant's balance and our fee revenue. A refund never edits old rows; it writes **reversing entries**, preserving the audit trail. A balance is the sum of entries (optionally a materialized table updated in the same transaction). A nightly job re-checks debit = credit per txn and that the system nets to zero, alerting on drift.
 
 ### 9.4 Saga across Order and Payment
-**Requirement it serves:** consistency across two services without 2PC.
-Order (Swiggy) and Payment are separate services with separate databases, so there is no single transaction that spans both. We coordinate them with **choreography** instead: the Order starts `PENDING_PAYMENT`, and when payment succeeds it moves to `CONFIRMED`; if payment fails it moves to `CANCELLED`. The interesting case is when the payment succeeded but the order *can't* be fulfilled (restaurant closed) — then the compensating action is a **refund**. These events travel through the **outbox** (→ SQS → webhook → Order Service), so the commit and the event either both happen or neither does. We deliberately avoid 2PC/XA: the PSP can't join our transaction, and a two-phase commit is blocking with a coordinator that becomes a single point of failure.
+**Requirement:** consistency across two services without 2PC.
+Order (Swiggy) and Payment are separate services/DBs — no single transaction spans both. Coordinate with **choreography**: Order starts `PENDING_PAYMENT` → `CONFIRMED` on success, `CANCELLED` on failure. The interesting case: payment succeeded but the order can't be fulfilled (restaurant closed) → compensating action is a **refund**. Events travel via the **outbox** (→ SQS → webhook → Order Service), so commit and event both happen or neither. Avoid 2PC/XA: the PSP can't join our transaction, and 2PC is blocking with a coordinator SPOF.
 
-**Trade-off:** we have to write explicit compensation logic for every failure path.
+**Trade-off:** explicit compensation logic for every failure path.
 
 ### 9.5 Reconciliation
-**Requirement it serves:** proving money is never silently lost.
-Even with everything above, our view and the PSP's view can drift — a webhook gets missed, a timeout never resolves — so recon is the last safety net. Every day the PSP's settlement file arrives (SFTP/API → S3), and we match each row by `psp_ref` against our attempts and ledger. The matches fall into three buckets: **matched** (the happy path); **we have it, the PSP doesn't** (an UNKNOWN that actually failed — we mark it failed); and **the PSP has it, we don't** (a missed webhook that succeeded, which we complete, or money to auto-refund). Any amount mismatch goes to a manual ops queue.
+**Requirement:** proving money is never silently lost.
+Our view and the PSP's can drift (missed webhook, unresolved timeout) → recon is the last safety net. Daily the PSP's settlement file arrives (SFTP/API → S3); match each row by `psp_ref` against our attempts + ledger. Three buckets: **matched** (happy path); **we have it, PSP doesn't** (an UNKNOWN that actually failed → mark failed); **PSP has it, we don't** (a missed webhook that succeeded → complete it, or auto-refund). Amount mismatch → manual ops queue.
 
-**Trade-off:** mismatches surface at T+1, not in real time.
+**Trade-off:** mismatches surface at T+1, not real-time.
 
 ### 9.6 PCI and tokenization
-**Requirement it serves:** PCI DSS compliance with minimal scope.
-The whole trick is to keep the card number out of our systems entirely. At checkout the card goes, via an iframe/SDK, **straight to the Vault** — not even to the merchant's own server. The Vault encrypts it with an HSM and returns `tok_abc`; every other service works only with the token, so the expensive PCI audit covers one small vault instead of the whole platform. Network tokenization (Visa/Mastercard) and the RBI card-on-file rules live here too.
+**Requirement:** PCI DSS with minimal scope.
+Keep the card number out of our systems entirely. At checkout the card goes via iframe/SDK **straight to the Vault** — not even to the merchant's server. The Vault HSM-encrypts it, returns `tok_abc`; every other service works only with the token, so the PCI audit covers one small vault. Network tokenization (Visa/Mastercard) and RBI card-on-file rules live here too.
 
 ### 9.7 Multiple payment gateways: routing (like Juspay)
-**Requirement it serves:** 99.99% availability and higher success rate.
+**Requirement:** 99.99% availability and higher success rate.
 Big merchants (Swiggy, Flipkart): an **orchestration layer** picks the best route per payment among Razorpay / PayU / Cashfree / bank direct.
 
 - **Inputs:** method, issuer bank, card network, UPI app (PhonePe/GPay), amount. Score = **success rate** (top weight) + **cost** (MDR) + **health**. Merchant rules: "HDFC credit → PayU", "₹1 lakh+ → bank direct".

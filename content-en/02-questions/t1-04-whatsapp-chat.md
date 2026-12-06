@@ -41,24 +41,24 @@ askedAt: [Meta, Amazon, Microsoft, Google, Uber, Swiggy]
 
 **Out of scope:** voice/video calls, status/stories, payments, E2E key exchange details.
 
-**Non-functional — in priority order.** The order is deliberate, because it decides what we're willing to sacrifice:
-1. **Durability.** Once the sender sees the "sent" tick, that message must never be lost — a dropped message is the one failure users will never forgive. This is why we persist to the DB *before* sending the tick, and why delivery is best-effort on top of a durable store.
-2. **Ordering.** Messages must be correct *within a chat* (not globally) — people read a conversation top-to-bottom, so a per-chat sequence number is enough, and we avoid the cost of global ordering.
-3. **Latency.** Online-to-online p99 < 200 ms, because chat has to feel instant — this is what justifies persistent WebSocket connections and direct server-to-server routing rather than polling.
-4. **Availability.** 99.99% — the app must connect and send even under partial failure.
-5. **Scale.** 500M DAU, ~200M concurrent connections, 600K msgs/sec (peak 1.5M) — the connection count forces stateful connection servers plus a routing layer, and the message rate forces a sharded write store.
+**Non-functional — in priority order** (decides what we sacrifice):
+1. **Durability** — once the sender sees the "sent" tick, the message must never be lost → persist to DB *before* the tick; delivery is best-effort on top.
+2. **Ordering** — correct *within a chat*, not globally → a per-chat seq number is enough, avoiding global-ordering cost.
+3. **Latency** — online-to-online p99 < 200 ms → persistent WebSockets + direct server-to-server routing, not polling.
+4. **Availability** — 99.99%, connect + send even under partial failure.
+5. **Scale** — 500M DAU, ~200M concurrent conns, 600K msgs/sec (peak 1.5M) → connection count forces stateful conn servers + a routing layer; message rate forces a sharded write store.
 
-**CAP choice:** we take consistency *per chat* on the message write — the sent tick fires only after a quorum write, so durability and ordering hold. Presence, last seen, and receipts are AP: a slightly stale "last seen" is fine, so those take the cheap, available path.
+**CAP:** consistency *per chat* on the message write — sent tick only after a quorum write (durability + ordering hold). Presence/last-seen/receipts are AP (stale "last seen" is fine) → cheap, available path.
 
 ## Step 3: Estimation (only what changes the design)
 
-Two numbers dominate this design — the message write rate and the connection count — and they pull toward different components.
+Two numbers dominate — message write rate and connection count:
 
-- **The write rate forces a write-optimised store.** 50B messages/day ≈ **600K/sec**, peaking ~1.5M at Diwali/New-Year midnight. A relational primary can't take 600K durable writes/sec without painful sharding, so the message store has to be write-optimised and horizontally scalable — Cassandra.
-- **The connection count forces a routing layer.** ~200M users are online at once, and one server holds ~100K–500K WebSockets, so you need **~1,000 connection servers**. The moment there's more than one, the sender's server and the receiver's server differ — which is the whole reason a session registry (who is on which server) exists.
-- **Message storage forces horizontal scale.** 50B × ~200 bytes ≈ **~10 TB/day** of text (media excluded). That alone rules out a single node and confirms the sharded store.
-- **Media forces a separate path.** 5% of messages carry media × ~200 KB ≈ **~500 TB/day**. Pushing that through the chat servers would choke them, so media goes to S3 + CDN and the message carries only a URL.
-- **Async work forces a queue.** Offline pushes + group fan-out fire on roughly every other message → **~300K events/sec**, peak ~750K — enough, and ordered-by-chat enough, to justify Kafka partitioned by chat_id.
+- **600K writes/sec** (50B/day, peak ~1.5M) → a relational primary can't take it without painful sharding → write-optimised, horizontally scalable store = Cassandra.
+- **~200M concurrent conns**, ~100K–500K WebSockets/server → **~1,000 connection servers** → sender's and receiver's servers differ → need a session registry (who's on which server).
+- **~10 TB/day** text (50B × ~200 B, media excluded) → rules out a single node → sharded store.
+- **~500 TB/day media** (5% × ~200 KB) → would choke chat servers → S3 + CDN, message carries only a URL.
+- **~300K events/sec** (peak ~750K) offline push + group fan-out → Kafka partitioned by chat_id (ordered per chat).
 
 > **Say:** "Two numbers drive it: 600K msgs/sec + 10 TB/day → Cassandra for the store, and 200M concurrent connections → ~1,000 stateful connection servers plus a session registry to route between them."
 
@@ -105,16 +105,16 @@ POST /media/upload-url   {contentType, size}            → {uploadUrl, mediaUrl
 
 ## Step 6: High-level design — start naive, then let the numbers break it
 
-Build the single-server strawman, then let the scale numbers from Step 3 force each piece.
+Build the single-server strawman, then let the Step-3 numbers force each piece:
 
-**v1 — the strawman.** One server holding every WebSocket, an in-memory `user → connection` map, and Postgres for history. Alice sends → the server looks up Bob in its own map → delivers → writes to Postgres. This actually satisfies all four functional requirements, and at small scale it's the right design. Now break it:
+**v1 — strawman.** One server holding every WebSocket, an in-memory `user → connection` map, Postgres for history. Alice sends → server finds Bob in its map → delivers → writes to Postgres. Satisfies all four functional reqs; at small scale it's right. Now break it:
 
-1. **200M connections need ~1,000 servers, and the in-memory map stops working.** Alice is on server 1, Bob on server 7 — server 1's local map can't find Bob. → Add a **session registry (Redis): `user_id → server_id` + presence**, so any server can look up which server a user is on and route directly to it.
-2. **600K durable writes/sec break Postgres.** A single relational primary can't persist messages at that rate. → Move the message store to **Cassandra, partitioned by chat_id and clustered by seq_no**, so history is one sequential read and writes scale horizontally.
-3. **Offline delivery + group fan-out can't be synchronous.** The sender can't wait while we push to offline users or 1,000 group members. → Put a **Kafka topic partitioned by chat_id** between the Message Service and the fan-out/push workers — async, ordered per chat, replayable after a push outage.
-4. **500 TB/day of media would choke the chat servers.** → Media goes straight to **S3 + CDN** via a pre-signed URL; the message carries only the `mediaUrl`.
+1. **200M conns need ~1,000 servers** → the in-memory map fails (Alice on server 1, Bob on server 7) → **session registry (Redis): `user_id → server_id` + presence** → any server routes directly to the right one.
+2. **600K durable writes/sec** break Postgres → **Cassandra, partitioned by chat_id, clustered by seq_no** → history is one sequential read, writes scale horizontally.
+3. **Offline delivery + group fan-out can't be sync** (sender can't wait on 1,000 pushes) → **Kafka partitioned by chat_id** between Message Service and fan-out/push workers — async, per-chat ordered, replayable.
+4. **500 TB/day media** would choke chat servers → **S3 + CDN** via pre-signed URL; message carries only `mediaUrl`.
 
-One more split falls out of this: connection servers are **stateful** (a deploy drops 200M sockets), so the real logic lives in a **stateless Message Service** that can be deployed without a reconnect storm.
+One more split: connection servers are **stateful** (a deploy drops 200M sockets) → real logic lives in a **stateless Message Service** deployable without a reconnect storm.
 
 ```mermaid
 flowchart LR
@@ -133,20 +133,11 @@ flowchart LR
   C1 --> S3[("S3 + CDN media")]
 ```
 
-The structural choice to defend: **durability comes from the DB, delivery is best-effort on top.** We persist first, tick second, and route after — so even if routing fails, nothing is lost and the client can re-sync.
+Structural choice to defend: **durability from the DB, delivery best-effort on top.** Persist first, tick second, route after — routing can fail and nothing is lost; the client re-syncs.
 
-**Walk one message through it:**
-1. **Send + persist.** Sender → L4 LB → its Connection Server → Message Service. The Message Service takes the chat's next `seq_no` from the Redis seq counter, then inserts into Cassandra with `IF NOT EXISTS` on the clientMsgId — *this* is the durability point. Only after the write commits does the sender get the **sent tick**. (Redis `INCR` gives the seq, not Cassandra's LWT, because LWT is ~4 Paxos round trips and we need 600K/sec.)
-2. **Deliver (online).** The Message Service looks up the receiver in the Session Registry, gets their Connection Server, and routes the message straight there → receiver device. The device's ack flows back as a delivered/read receipt to the sender.
-3. **Deliver (offline).** If the receiver isn't in the registry, the message is already safe in Cassandra, so the Message Service drops an event on Kafka → a Push worker sends FCM/APNs. On reconnect the client pulls everything after its last seq via `afterSeq` — the registry miss costs nothing because durability already happened.
-4. **Group.** The Message Service stores one copy and emits one Kafka event (partitioned by chat_id for per-chat order); the Group fan-out worker pushes to online members and notifies the offline ones.
+**Flow:** Send → Message Service takes the chat's next `seq_no` from the Redis counter, inserts into Cassandra with `IF NOT EXISTS` on clientMsgId — *the durability point* — and only then returns the **sent tick** (Redis `INCR` for seq, not Cassandra LWT which is ~4 Paxos trips vs 600K/sec need). Online deliver → look up receiver in the registry, route straight to their Connection Server → device; its ack flows back as a delivered/read receipt. Offline → message is already safe in Cassandra, so a Kafka event → Push worker → FCM/APNs; on reconnect the client pulls everything after its last seq via `afterSeq`. Group → store one copy, emit one Kafka event (partitioned by chat_id for order); fan-out worker pushes online members, notifies offline.
 
-**What lives where, and why:**
-- **Cassandra** — source of truth for messages + receipts, partitioned by `chat_id`, clustered by `seq_no`. Chosen because "latest N of a chat" becomes one sequential partition read, and it absorbs 600K writes/sec where Postgres would need manual sharding.
-- **Redis seq counter** — per-chat monotonic `seq_no` via `INCR`, for ordering and gap detection. In Redis because it's 600K increments/sec and must be fast; the DB's consistent counter (LWT) is far too slow.
-- **Session Registry (Redis)** — `user_id → server_id` + presence, TTL 30–60s refreshed by heartbeat, ~200M keys. It exists purely so the Message Service can route to the right connection server; presence rides the same key, so no separate Presence Service is needed.
-- **Kafka (by chat_id)** — the buffer for group fan-out + push events, preserving per-chat order and allowing replay after a push outage. Partitioned by chat_id so ordering holds within a chat.
-- **S3 + CDN** — media bytes; the message holds only the `mediaUrl`, keeping 500 TB/day off the chat servers.
+**What lives where:** **Cassandra** = messages + receipts source of truth, partition `chat_id`, cluster `seq_no` — "latest N of a chat" is one sequential read, absorbs 600K writes/sec (Postgres = manual sharding); **Redis seq counter** = per-chat monotonic `seq_no` via `INCR` for ordering + gap detection — 600K/sec, DB LWT too slow; **Session Registry (Redis)** = `user_id → server_id` + presence, TTL 30–60s heartbeat-refreshed, ~200M keys — routing + presence on one key, no separate Presence Service; **Kafka (by chat_id)** = group fan-out + push buffer, per-chat order + replay; **S3 + CDN** = media bytes, message holds only `mediaUrl`, 500 TB/day off chat servers.
 
 ## Step 7: Main flow: sending a 1:1 message
 
@@ -179,7 +170,7 @@ Bob offline (not in registry) → message already safe in DB; Kafka event → Pu
 
 ## Step 8: Data model & DB choice — pick the store from the access pattern
 
-List the access patterns, and the split between a durable store and ephemeral state becomes obvious:
+List the access patterns; the split between durable store and ephemeral state is obvious:
 
 | Data | Access pattern | Store | Why this store |
 |---|---|---|---|
@@ -206,9 +197,9 @@ Redis: seq:{chat_id}     → INCR counter
 Redis: presence:{user_id} → last_seen  TTL 30s
 ```
 
-The Cassandra layout is driven entirely by the read pattern: partitioning by `chat_id` (bucketed by month so no partition grows unbounded) and clustering by `seq_no DESC` means "give me the latest N messages of this chat" is a single sequential read with no joins — and `user_chats` is a separate table precisely because the chat-list query ("my conversations, newest activity first") has a different partition key than the messages.
+The Cassandra layout follows the read pattern: partition by `chat_id` (bucketed by month so no partition grows unbounded), cluster by `seq_no DESC` → "latest N of this chat" is one sequential read, no joins. `user_chats` is a separate table because the chat-list query ("my conversations, newest first") has a different partition key.
 
-**Why not just one database?** Because durable history and ephemeral routing state have opposite needs. Messages must be durable, time-ordered, and written 600K times a second — Cassandra's log-structured, partition-clustered design is built for exactly that. Session, presence, and the seq counter are the opposite: tiny, hot, constantly overwritten, and worthless after a TTL — putting them in Cassandra would waste durability on data we *want* to expire, and putting messages in Redis would risk losing the one thing we promised never to lose. So messages go to the durable store, and the fast-changing coordination state goes to Redis.
+**Why not one DB?** Durable history and ephemeral routing state have opposite needs. Messages = durable, time-ordered, 600K writes/sec — Cassandra's log-structured, partition-clustered design fits. Session/presence/seq counter = tiny, hot, constantly overwritten, worthless after a TTL — in Cassandra they'd waste durability on data we *want* to expire, and messages in Redis would risk losing the one thing we promised never to lose. So messages → durable store, fast-changing coordination state → Redis.
 
 ## Step 9: Deep dives (the interviewer will push here)
 

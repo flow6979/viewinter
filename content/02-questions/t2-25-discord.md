@@ -10,9 +10,9 @@ askedAt: [Discord, Slack, Microsoft, Atlassian, Amazon, Meta]
 
 # Design Discord / Slack
 
-**Ek line me:** users guilds (servers) ke andar rehte hain, har guild me channels hain, aur channel me post kiya message usme online har bande ko real time me dikhna chahiye — aisa channel jisme 1 lakh+ members ho sakte hain — jabki saalon ki history scroll-back pe fast load ho. Asli pench fan-out hai: ek message ko 1 lakh live pushes lag sakti hain, isliye cost *audience size* se tay hoti hai, message rate se nahi.
+**Ek line me:** users guilds (servers) me rehte hain, har guild me channels; channel me post kiya message usme online har bande ko real time me dikhe — aise channel me 1 lakh+ members ho sakte hain — jabki saalon ki history scroll-back pe fast load ho. Asli pench fan-out: ek message ko 1 lakh live pushes lag sakti hain, isliye cost *audience size* se tay hoti hai, message rate se nahi.
 
-**Interviewer asal me kya dekhta hai:** kya tumhe dikhta hai ki ye WhatsApp *nahi* hai — per-user inbox ki jagah shared channels sab kuch badal dete hain. Kya tum stateful WebSocket gateway tier design kar sakte ho, aisa per-channel fan-out jo message ek baar store karke sirf online members ko push kare, sasti history ke liye time-bucketed ScyllaDB partitions, har member pe write kiye bina unread/mention badges, aur aisi presence jo N² events me na phoote.
+**Interviewer kya dekhta hai:** ye WhatsApp *nahi* hai — shared channels, per-user inbox nahi. Stateful WebSocket gateway tier, per-channel fan-out jo ek baar store karke sirf online members ko push kare, sasti history ke liye time-bucketed ScyllaDB partitions, per-member write ke bina unread/mention badges, aur presence jo N² events me na phoote.
 
 ---
 
@@ -51,12 +51,10 @@ askedAt: [Discord, Slack, Microsoft, Atlassian, Amazon, Meta]
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Yahan har number design ke alag hisse pe point karta hai — connections, storage, aur fan-out multiplier.
-
-- **Edge connections se size hota hai, requests se nahi.** ~10M concurrent WebSockets, ~100K per gateway box, yaani **~100+ gateway servers**, aur chunki WebSocket ek long-lived, stateful connection hai, ye gateways **sticky aur stateful** hain — ek stateless REST fleet se bilkul alag edge tier.
-- **Write volume single SQL DB ko out kar deta hai.** ~5B messages/day yaani **~60K writes/sec (peak ~3x)**, jise koi single relational primary survive nahi karta — ye **Cassandra/ScyllaDB** jaise horizontally-scaling wide-column store ko force karta hai.
-- **History bina seema badhti hai, isliye cold tier plan karo.** 5B × ~1KB ≈ **5TB/day**, saalon me petabytes, isliye purana data ek saste cold tier me age hona chahiye jabki recent messages hot rahein.
-- **Asli cost fan-out hai, message rate nahi.** 1 lakh-member channel me ek message 1 lakh live pushes hai; mamooli 1 msg/sec pe bhi wo **ek channel se 1 lakh pushes/sec** hai. Jo number dard deta hai wo ek **hot guild** hai, kyunki uski cost member count ke saath, aur shayad ek hi process pe, scale karti hai.
+- **Edge connections se size hota hai, requests se nahi.** ~10M concurrent WebSockets, ~100K per box = **~100+ gateway servers**, aur WebSocket long-lived hai → gateways **sticky aur stateful**, stateless REST fleet se alag.
+- **Write volume single SQL DB ko out karta hai.** ~5B messages/day = **~60K writes/sec (peak ~3x)** → koi single relational primary survive nahi karta → wide-column store (**Cassandra/ScyllaDB**).
+- **History bina seema badhti → cold tier plan karo.** 5B × ~1KB ≈ **5TB/day**, saalon me petabytes → purana data saste cold tier me age ho, recent hot rahe.
+- **Asli cost fan-out hai, message rate nahi.** 1 lakh-member channel = per message 1 lakh pushes; 1 msg/sec pe bhi **ek channel se 1 lakh pushes/sec**. Dard ek **hot guild** hai — cost member count ke saath, shayad ek hi process pe, scale karti hai.
 
 > **Bolo:** "Writes ko wide-column store chahiye, par mushkil hissa fan-out hai: bade channels me cost member count se tay hoti hai, message count se nahi."
 
@@ -99,16 +97,13 @@ WS   wss://gateway.app/?v=10   events: MESSAGE_CREATE, TYPING_START, PRESENCE_UP
 
 ## Step 6: High-level design
 
-Ek-server chat app se shuru karo, phir scale aur fan-out se use todo.
+Simple se shuru karo, phir scale aur fan-out use tode:
 
-**v1 — strawman.** Ek API messages Postgres me likhti hai, aur ek WebSocket server unhe connected clients ko push karta hai. Chhote Slack workspace ke liye ye sach me chalta hai. Char morchon pe tootta hai:
-
-1. **10M connections ek server pe nahi reh sakte.** ~100 stateful gateways chahiye — ab mushkil sawal routing hai: message aaye to kaunse gateways recipients rakhte hain? → Ek **Guild Service, `guild_id` se sharded** lao: har shard ek guild ka live state (kaun online, kaun kya dekh raha) rakhta hai aur routing karta hai, taaki message theek un gateways ko jaye jinhe chahiye.
-2. **60K writes/sec aur petabytes history Postgres ko mar deti hai.** → Messages **ScyllaDB** me store karo, aise key ke saath ki partitions bounded rahein aur range scans fast.
-3. **1 lakh-member channel ko per-member copy nahi mil sakti.** Fan-out-on-write (WhatsApp ka model) matlab per message 1 lakh stored copies. → **Message ek baar store** karo aur live sirf online, subscribed sessions ko push karo; offline users baad me history pull karein.
-4. **Search aur side effects ko apni pipeline chahiye.** → Write ke baad **Kafka** pe publish karo, jo ek **Elasticsearch** indexer aur **Read State Service** (unread/mentions) ko independent consumers ki tarah replay ke saath feed kare.
-
-Isi reasoning se ye architecture banta hai:
+- **v1:** ek API messages Postgres me likhti; ek WebSocket server connected clients ko push karta. Chhote Slack workspace ke liye chalta. Char morchon pe tootta:
+- **10M connections ek server pe nahi reh sakte** → ~100 stateful gateways, aur routing mushkil sawal ban jaata → **Guild Service `guild_id` se sharded**: har shard ek guild ka live state (kaun online, kya dekh raha) rakhta + route karta taaki message theek un gateways ko jaye jinhe chahiye.
+- **60K writes/sec + petabytes Postgres ko maar deti** → messages **ScyllaDB** me, aise key se ki partitions bounded + range scans fast.
+- **1 lakh-member channel ko per-member copy nahi mil sakti** (fan-out-on-write = per message 1 lakh copies) → **ek baar store**, live sirf online subscribed sessions ko push; offline users history pull karein.
+- **Search + side effects ko apni pipeline chahiye** → write ke baad **Kafka** pe publish jo **Elasticsearch** indexer aur **Read State Service** ko independent consumers ki tarah replay ke saath feed kare.
 
 ```mermaid
 flowchart LR
@@ -127,31 +122,11 @@ flowchart LR
   C --> SFU["Voice SFU (WebRTC)"]
 ```
 
-**Har component kyun hai:**
-- **Gateways:** WebSocket connections aur har user ki subscriptions rakhte hain, aur kuch nahi — baaki saari logic stateful tier se door, taaki ise independently scale aur restart kiya ja sake.
-- **Message Service:** write path ka dimaag — permissions check karta hai, Snowflake ID banata hai, ScyllaDB me likhta hai, phir owning Guild Service ko RPC karta hai.
-- **Guild Service (`guild_id` se sharded):** har guild ka live state (online sessions, kaun kaunsa channel dekh raha) ek process me rakhta hai aur routing wahin karta hai. Har message har gateway ko broadcast karna 60K msgs/sec × 100+ gateways ka pure waste hota; iske bajaye owner consistent hashing se milta hai aur direct RPC se contact hota hai, to koi pub/sub hop nahi chahiye.
-- **ScyllaDB:** 60K writes/sec (peak 180K) aur 5TB/day sambhaalta hai; yahan Postgres ka matlab lagataar manual sharding ka dard.
-- **Postgres:** guilds, roles aur members rakhta hai — relational, strongly-consistent metadata jaha correctness throughput se upar hai.
-- **Presence (Redis):** 10M clients har ~40s heartbeat yaani ~250K writes/sec purely ephemeral data, jo TTL wale in-memory store me belongs karta hai, durable DB me nahi.
-- **Kafka → ES / Read State:** ~180K/sec pe ek hi stream se **2 consumer groups** (search indexer aur mentions/read-state service) ko feed karta hai, search index rebuild karne ko **replay** ke saath — in dono me se kuch SQS nahi deta. Message Service Scylla write ke baad ispe produce karta hai (retry, ya CDC se).
-- **Elasticsearch:** petabytes messages pe full-text search, jo ScyllaDB nahi kar sakta.
-- **Voice SFU:** media ko message plane se bilkul alag path pe rakhta hai.
+**Design notes:** **Gateways sirf connections + subscriptions rakhte hain** (baaki logic stateful tier se door → independently scale/restart). **Guild Service live state ek process me rakhta** aur direct RPC se route karta — har message har gateway ko broadcast karna 60K/sec × 100+ gateways ka waste hota; owner consistent hashing se `guild_id` pe milta, koi pub/sub hop nahi. **Kafka** (SQS nahi) **2 consumer groups** (search indexer, read-state) + **replay** search index rebuild ke liye.
 
-**Flow (kaise behta hai):**
-1. **Connect:** Client → **Load Balancer** → **Gateway Server** (WebSocket) khulta hai; connection stateful, user ki subscriptions yahin. Gateway **Presence (Redis)** me session + heartbeat likhta hai.
-2. **Send (write):** REST send → **API Service** → **Message Service**: permission check (Postgres se role/member), **Snowflake ID**, phir **ScyllaDB** me message write (source of truth).
-3. **Fan-out (real-time):** Message Service `guild_id` hash pe consistent-hashing se owner **Guild Service** shard dhoondh ke direct RPC karta hai; Guild Service us guild ke relevant **Gateway Servers** ko push karta, gateways subscribers ko bhejte. (Har gateway sab nahi sunta.)
-4. **Async (events):** Scylla write ke baad Message Service **Kafka** pe produce karta (retry ya CDC). 2 consumer groups: **Elasticsearch indexer** (search) aur **Read State Service** (unread/mentions).
-5. **Read (history/search):** channel scroll → ScyllaDB se messages; search query → Elasticsearch.
+**Flow:** Client → **Load Balancer** → **Gateway Server** stateful WebSocket kholta hai jisme user ki subscriptions, **Presence (Redis)** me session + heartbeat likhta. REST send → **API Service** → **Message Service**: permission check (Postgres), **Snowflake ID**, **ScyllaDB** me write (source of truth). Message Service `guild_id` pe consistent-hashing se owner **Guild Service** shard dhoondh ke RPC karta; Guild Service relevant **Gateway Servers** ko push, gateways subscribers ko (har gateway sab nahi sunta). Write ke baad **Kafka** pe produce (retry/CDC): **Elasticsearch indexer** aur **Read State Service** independently consume. History scroll → ScyllaDB; search → Elasticsearch.
 
-**Kya kahan rehta hai:**
-- **ScyllaDB (messages):** message history source of truth, 60K+ writes/sec, 5TB/day.
-- **Postgres:** guilds, roles, members — relational, strongly consistent.
-- **Presence (Redis):** online sessions + heartbeats, ephemeral TTL data (~250K writes/sec).
-- **Kafka:** post-write event stream, 2 consumer groups + replay for reindex (~180K/sec).
-- **Elasticsearch:** full-text search index over PB-scale messages.
-- **Read State Service:** per-user unread counts + mentions.
+**Kya kahan rehta hai:** **ScyllaDB** = message history source of truth, 60K+ writes/sec, 5TB/day. **Postgres** = guilds, roles, members (relational, strongly consistent). **Presence (Redis)** = online sessions + heartbeats, ephemeral TTL (~250K writes/sec). **Kafka** = post-write event stream, 2 consumer groups + replay (~180K/sec). **Elasticsearch** = PB-scale full-text search. **Read State Service** = per-user unread + mentions.
 
 ## Step 7: Main flow: channel me message bhejna
 
@@ -179,7 +154,7 @@ Guild Service har gateway ko **ek batch** (saare receivers ke saath) bhejta hai:
 
 ## Step 8: Data model & DB choice
 
-Yahan do bilkul alag access patterns rehte hain — ek message firehose jo channel ranges me padha jaata hai, aur chhota relational metadata jo key se padha jaata hai — isliye unhe do alag stores milte hain.
+Do access patterns — ek message firehose jo channel ranges me padha jaata, aur chhota relational metadata key se — isliye do stores.
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -213,14 +188,14 @@ roles(id PK, guild_id, permissions BIGINT, position)
 - **Time bucket:** bina iske busy channel ka single partition GBs ka ho ke slow ho jaata hai; (maan lo) 10-din se bucketing har partition ko bounded aur scan me fast rakhti hai.
 - **History scroll:** latest bucket se `message_id < before LIMIT 50` padho, aur jab wo khatam ho, pichle bucket pe jao.
 
-**Sab kuch ek Postgres me kyun nahi?** Messages ek 60K+ writes/sec, petabyte-scale firehose hai jo sirf "ek channel ke recent messages, newest first" ke roop me padha jaata hai — ScyllaDB ka wide-column model wo linear write scaling aur bounded range scans deta hai, jaha Postgres ko anant manual sharding chahiye hoti. Par membership, roles aur permissions chhote, gehre relational, aur strongly consistent hone chahiye (jise abhi nikaala usko message dikha nahi sakte), isliye wo Postgres me rehte hain jaha joins aur ACID natural hain. Presence teesri shape hai — high-rate, disposable heartbeats — isliye wo Redis me TTL ke saath rehti hai, durable storage ko chhue bina.
+**Ek Postgres me kyun nahi?** Messages = 60K+ writes/sec, petabyte-scale firehose jo sirf "ek channel ke recent messages, newest first" padha jaata → ScyllaDB ka wide-column model linear write scaling + bounded range scans deta; Postgres ko anant manual sharding chahiye. Membership, roles, permissions chhote, gehre relational, strongly consistent hone chahiye (jise abhi nikaala usko message dikha nahi sakte) → Postgres (joins + ACID). Presence teesri shape — high-rate disposable heartbeats → Redis me TTL ke saath, durable storage ko chhue bina.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 WhatsApp se kya alag hai? Fan-out kaise?
 **NFR:** 1 lakh-member channels me bhi p99 < 300ms.
 
-WhatsApp ke groups chhote hain (~1K), isliye wo **fan-out on write** afford kar sakta hai — har message ki copy har member ke inbox me daal do. Discord nahi kar sakta: per message 1 lakh+ copies ek storage aur write explosion hoti. Isliye model palat jaata hai — **store once** (ScyllaDB me ek row) aur **live case ke liye fan-out on read** — message sirf un sessions ko push karo jo online bhi hain aur us channel ko subscribe bhi kiye hain. Jo bhi offline hai wo wapas aane pe `before/after` se **history pull** karta hai, to hum absent users ko deliver karne ka kharcha kabhi nahi dete. Ordering simple rehti hai kyunki ek guild ka har message us ek Guild process se guzarta hai jo `guild_id` hash se chuna jaata hai.
+WhatsApp ke groups chhote (~1K) → wo **fan-out on write** afford kar sakta (per member inbox me ek copy). Discord nahi: per message 1 lakh+ copies storage + write explosion. Isliye **store once** (ScyllaDB me ek row) aur **live case ke liye fan-out on read** — push sirf un sessions ko jo online bhi aur subscribed bhi. Offline user wapas aane pe `before/after` se **history pull** karta, to absent users ko deliver karne ka kharcha kabhi nahi. Ordering simple: ek guild ka har message us ek Guild process se guzarta jo `guild_id` hash se chuna jaata.
 
 > **Bolo:** "Chhote groups me fan-out on write; bade channels me store once, push sirf online sessions ko. Offline users pull."
 
@@ -229,7 +204,7 @@ WhatsApp ke groups chhote hain (~1K), isliye wo **fan-out on write** afford kar 
 ### 9.2 Hot guilds (10 lakh members wala server)
 **NFR:** ek hot guild ke load me bhi latency aur availability hold karo.
 
-Yahan failure ye hai ki ek single Guild process ko ek message 10 lakh recipients ko push karna padta hai — ek box ke bas ka nahi. Fix ek **relay layer** hai: Guild process 10–20 relays ko push karta hai, har ek gateways ke ek slice ko fan-out karta hai, aur ek flat 10 lakh fan-out ko ek shallow tree me badal deta hai. Iske upar hum wo kaam hata dete hain jise koi dekh hi nahi raha: **lazy guilds** matlab client sirf visible member range (`memberListRange 0-99`) subscribe karta hai, poore 10 lakh nahi, aur **typing aur presence bade guilds me throttle ya band** rehte hain kyunki wahi sabse zyada chalne wale, sabse kam zaroori events hain. Aakhir me, **slow mode** (jaise 1 message / 10 sec per user) + rate limits cap karte hain ki hot channel kitni tezi se fan-out bana bhi sakta hai.
+Failure: ek single Guild process ko ek message 10 lakh recipients ko push karna padta — ek box ke bas ka nahi. Fix **relay layer**: Guild process 10–20 relays ko push karta, har ek gateways ke slice ko fan-out karta, flat 10 lakh fan-out ko shallow tree me badal deta. Plus wo kaam hata do jise koi dekh nahi raha: **lazy guilds** (client sirf visible member range `memberListRange 0-99` subscribe kare, poore 10 lakh nahi), **typing/presence bade guilds me throttle ya band** (sabse chalne wale, kam zaroori events), aur **slow mode** (jaise 1 msg / 10 sec per user) + rate limits cap karte hain ki hot channel fan-out kitni tezi se bana bhi sakta.
 
 ```mermaid
 flowchart TD
@@ -247,21 +222,21 @@ flowchart TD
 ### 9.3 Unread counts aur mentions
 **NFR:** badges dikhao bina har message pe har member pe ek write kiye.
 
-Ek naive unread counter har message pe har channel ke har member ki ek row increment karta — is scale pe ghatak. Trick ye hai ki **unread store na karo, derive karo**: ek channel tumhare liye unread hai agar uska `last_message_id > read_state.last_read_id`, jo ek sasti comparison hai jisme per-message write nahi chahiye. Mentions wo exception hain jinhe sach me counter chahiye, isliye `@user` Read State Service (ek Kafka consumer) ko jaata hai jo sirf us ek user ke liye `mention_count++` karta hai; bade server me `@everyone` ko sabko counter write fan-out karne ki jagah cap ya client pe compute kiya jaata hai. Jab tum channel kholte ho, ek single `POST /ack` `last_read_id` set karta hai aur `mention_count = 0` reset karta hai, aur ye acks batch/debounce hote hain.
+Naive counter har message pe har channel ke har member ki row increment karta — is scale pe ghatak. Trick: **unread store na karo, derive karo** — channel unread hai agar `last_message_id > read_state.last_read_id`, ek sasti comparison bina per-message write. Mentions ko sach me counter chahiye: `@user` → Read State Service (Kafka consumer) sirf us user ke liye `mention_count++` karta; bade server me `@everyone` cap ya client pe compute hota, sabko counter write fan-out nahi. Channel kholne pe ek `POST /ack` `last_read_id` set + `mention_count = 0` reset karta; acks batch/debounce hote.
 
 **Trade-off:** mention badge async hai, isliye kuch seconds late ho sakta hai.
 
 ### 9.4 Presence at scale
 **NFR:** presence N² events me na phoote.
 
-Naive design quadratic hai: 10 lakh-member guild me ek user online aane pe saare 10 lakh members ko notify karna, aur sabka status lagataar badalte rehne se wo N² updates hote hain. **Lazy presence** ise todta hai — ek status change sirf un logon ko jaata hai jo abhi us user ke visible range (jo member list tum sach me dekh sakte ho) ko subscribe kiye hain, aur baaki sab ka status on demand tab resolve hota hai jab wo scroll karke view me aata hai. Liveness khud ek ~40-second heartbeat se track hoti hai jo Redis me `presence:{userId}` pe TTL ke saath likhi jaati hai, to missed heartbeat key ko natural taur pe expire kar deta hai aur user ko ek short grace period ke baad offline mark kar deta hai.
+Naive design quadratic: 10 lakh-member guild me ek user online aane pe saare 10 lakh ko notify, aur sabka status lagataar badalne se N² updates. **Lazy presence** ise todta — status change sirf un logon ko jaata jo abhi us user ke visible range (jo member list tum dekh sakte ho) ko subscribe kiye; baaki sab on demand resolve hota jab scroll karke view me aata. Liveness ek ~40s heartbeat se track hoti jo Redis me `presence:{userId}` pe TTL ke saath likhi jaati, to missed heartbeat key expire karke user ko short grace period ke baad offline mark kar deta.
 
 **Trade-off:** off-screen members ka status live nahi hota — zaroorat pe fetch hota hai.
 
 ### 9.5 Permissions, voice, search (short)
 **NFR:** sirf permitted log hi message paayein, + FR4 (search).
 
-**Permissions** har role pe ek 64-bit bitmask hain (VIEW_CHANNEL, SEND_MESSAGES, …); user ka effective permission uske roles ka OR hai, phir per-channel overwrites se adjust hota hai (explicit deny/allow). Ye Guild Service me cached hai aur theek fan-out pe check hota hai, to jo user channel nahi dekh sakta use uske messages kabhi push nahi hote. **Voice** ek alag plane pe chalti hai: WebRTC se nearest **SFU**, jo har participant ka stream doosron ko bina mix kiye bas forward karta hai (CPU sasta) — signalling gateway se jaati hai, par media UDP pe seedha SFU ko. **Search** Kafka indexer se Elasticsearch (sharded by `guild_id`) me feed hoti hai, aur permission filter query time pe lagta hai taaki results kabhi wo channels leak na karein jo tum dekh nahi sakte.
+**Permissions:** har role pe 64-bit bitmask (VIEW_CHANNEL, SEND_MESSAGES, …); effective permission = roles ka OR, phir per-channel overwrites (deny/allow). Guild Service me cached, fan-out pe check → jo user channel nahi dekh sakta use uske messages kabhi push nahi. **Voice:** alag plane — WebRTC se nearest **SFU**, jo har stream doosron ko bina mix kiye forward karta (CPU sasta); signalling gateway se, media UDP pe seedha SFU ko. **Search:** Kafka indexer → Elasticsearch (sharded by `guild_id`), permission filter query time pe taaki results wo channels leak na karein jo tum dekh nahi sakte.
 
 **Trade-off:** search index real time se kuch seconds peeche rehta hai.
 

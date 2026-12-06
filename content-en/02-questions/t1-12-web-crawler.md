@@ -18,7 +18,7 @@ askedAt: [Google, Amazon, Microsoft, Meta, Atlassian]
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-"Web crawler" spans everything from a 100-page scraper to Google's indexer, so pin the scope first. Each answer below moves the architecture:
+"Web crawler" spans a 100-page scraper to Google's indexer, so pin the scope. Each answer moves the architecture:
 
 | You ask | Typical answer | Why it changes the design |
 |---|---|---|
@@ -42,23 +42,21 @@ askedAt: [Google, Amazon, Microsoft, Meta, Atlassian]
 
 **Out of scope:** JS rendering, images/PDF, login pages, indexing/ranking.
 
-**Non-functional — in priority order.** This order drives the whole frontier design, so state it deliberately:
-1. **Politeness is a hard rule, not a nice-to-have.** Max ~1 req/sec per domain, or whatever the robots crawl-delay says. Violate it and you get IP-banned and legally exposed — so politeness *outranks* throughput, and the frontier is built around it.
-2. **Throughput.** 1B / 30 days ≈ 400 pages/sec average, ~1K peak, and it must scale horizontally — one machine can't do this, so fetchers are distributed.
-3. **Efficiency.** Duplicate URL fetches < ~1%, and duplicate *content* is never stored or indexed — re-fetching the same page wastes the scarce politeness budget and bloats storage.
-4. **Robustness.** Bad HTML, crawler traps, and crashes must not stop the crawl, and no URL is ever lost (via a lease).
-5. **Freshness.** News ~15 min, the rest ~1 month — recency matters for some sites far more than others.
+**Non-functional — in priority order** (this drives the whole frontier design):
+1. **Politeness is a hard rule.** Max ~1 req/sec per domain, or the robots crawl-delay. Violate it → IP-banned + legally exposed, so politeness *outranks* throughput and the frontier is built around it.
+2. **Throughput** — 1B / 30 days ≈ 400 pages/sec avg, ~1K peak, must scale horizontally → fetchers distributed.
+3. **Efficiency** — duplicate URL fetches < ~1%, duplicate *content* never stored/indexed; re-fetching wastes the scarce politeness budget and bloats storage.
+4. **Robustness** — bad HTML, traps, crashes must not stop the crawl; no URL ever lost (via a lease).
+5. **Freshness** — news ~15 min, the rest ~1 month.
 
 **CAP choice:** AP. A duplicate or slightly late crawl is fine; stopping is not. Politeness needs to be strong, but we make it *node-local* by sharding domains — so we get a strong per-domain guarantee without a global lock.
 
 ## Step 3: Estimation — only the numbers that change the design
 
-Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
-
-- **The rate sets the machine count, not the CPU.** 1B / 30 days ≈ 33M/day ≈ **~400 pages/sec**, peaking ~1,000/sec. A fetch is 500ms–2s and almost entirely network wait, so the work is I/O-bound, not CPU-bound: with ~500 async connections per machine (≈300 pages/sec each) you need only **~5–10 fetcher machines**, call it 20 for safety. This is why fetchers are async — threads would mostly sit idle waiting on the network.
-- **Storage goes to S3 because a DB can't hold it cheaply.** 100 KB/page × 1B = **100 TB** raw HTML (~25 TB compressed). That volume of immutable blobs belongs on S3, not a database.
-- **The seen-URL set is the subtle one.** ~10B links seen × 50 bytes = 500 GB for an exact set — too big to keep in RAM on every node. A **Bloom filter** at 1% false-positive (~10 bits/URL) shrinks that to ~12 GB, which *does* fit in RAM. That single trade — accept ~1% missed URLs for a 40x memory saving — is the whole reason we dedup with Bloom.
-- **Supporting numbers:** bandwidth is 400 × 100 KB = **40 MB/s ≈ 320 Mbps** (modest); metadata is ~10B URLs × ~100 bytes ≈ **1 TB** at ~2–5K writes/sec with key lookups only — which points straight at a wide-column store, not a relational one.
+- **The rate sets the machine count, not the CPU.** 1B / 30 days ≈ 33M/day ≈ **~400 pages/sec**, peak ~1,000/sec. A fetch is 500ms–2s, almost all network wait → I/O-bound: ~500 async connections/machine (≈300 pages/sec each) → only **~5–10 fetchers** (call it 20 for safety). This is why fetchers are async — threads would idle on the network.
+- **Storage → S3, a DB can't hold it cheaply.** 100 KB/page × 1B = **100 TB** raw HTML (~25 TB compressed) — immutable blobs belong on S3.
+- **The seen-URL set is the subtle one.** ~10B links × 50 bytes = 500 GB exact — too big for RAM on every node. A **Bloom filter** at 1% FP (~10 bits/URL) → ~12 GB, which fits. That trade — ~1% missed URLs for 40x memory — is the whole reason we dedup with Bloom.
+- **Supporting:** bandwidth 400 × 100 KB = **40 MB/s ≈ 320 Mbps** (modest); metadata ~10B URLs × ~100 bytes ≈ **1 TB** at ~2–5K writes/sec, key lookups only → wide-column, not relational.
 
 > **Say:** "The bottleneck is network and politeness, not CPU, so I use async fetchers; and the exact seen-set is 500 GB, so I dedup with a Bloom filter and accept ~1% misses."
 
@@ -95,17 +93,17 @@ Event: page.fetched  {urlHash, s3Path, contentHash}    → Kafka topic for index
 
 ## Step 6: High-level design
 
-The clearest way to design this live is to build the simplest thing that works, then let each requirement knock it over. That shows the interviewer you add complexity only when a real number demands it.
+Start with the simplest thing that works, then let each requirement knock it over.
 
-**v1 — the strawman.** One machine running a loop: an in-memory queue of URLs, an in-memory `seen` set, fetch → parse → enqueue the new links, pages written to local disk. This genuinely works up to ~1M pages. Now break it, one requirement at a time:
+**v1 — strawman.** One machine in a loop: in-memory URL queue, in-memory `seen` set, fetch → parse → enqueue new links, pages to local disk. Works up to ~1M pages. Now break it:
 
-1. **400–1K pages/sec can't come from one blocking loop.** A single machine fetching serially is far too slow, and threads would idle on network wait. → Many **async fetcher workers** across machines, each holding ~500 open connections.
-2. **Many fetchers break politeness.** If any fetcher can grab any URL, two of them can hit the same domain at once and blow the 1 req/sec rule. → Make the **frontier domain-sharded**: a given domain always lives on one node, so its rate limit is enforced locally with no distributed lock.
-3. **The in-memory `seen` set doesn't fit.** 10B URLs is 500 GB exact. → Replace it with a **Bloom filter** (~12 GB), sharded alongside the frontier nodes.
-4. **Local disk can't hold 100 TB, and the indexer needs the pages.** → Write raw HTML to **S3**, and keep the ~1 TB of per-page metadata in a wide-column **KV (Cassandra)**.
-5. **Parsing inside the fetcher couples two failure domains, and a parser bug would mean re-fetching everything.** → Put **Kafka** between fetch and parse, giving a second consumer group (the indexer) and 7-day replay so a parser fix can re-run without re-downloading a single page.
+1. **400–1K pages/sec can't come from one blocking loop.** → Many **async fetcher workers** across machines, each ~500 open connections.
+2. **Many fetchers break politeness** — two could hit one domain at once. → Make the **frontier domain-sharded**: a domain always lives on one node, rate limit enforced locally, no distributed lock.
+3. **The in-memory `seen` set doesn't fit** (10B URLs = 500 GB). → Replace with a **Bloom filter** (~12 GB), sharded alongside frontier nodes.
+4. **Local disk can't hold 100 TB, and the indexer needs the pages.** → Raw HTML to **S3**, ~1 TB per-page metadata in a wide-column **KV (Cassandra)**.
+5. **Parsing inside the fetcher couples two failure domains; a parser bug means re-fetching everything.** → Put **Kafka** between fetch and parse → a second consumer group (indexer) + 7-day replay so a parser fix re-runs without re-downloading a page.
 
-That reasoning produces this architecture:
+That produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -124,22 +122,11 @@ flowchart LR
   K --> IX["Indexer (downstream)"]
 ```
 
-**Walk one request through it:**
-1. **Schedule.** `Seed URLs` enter the `URL Frontier`, which hands URLs to `Fetcher workers` according to priority *and* per-domain politeness — it only releases a domain's next URL once that domain's delay has elapsed.
-2. **Fetch (write).** A `Fetcher` first checks the `DNS cache` and `robots.txt cache` (both would otherwise stall it on every page), then pulls the page from the `Internet`, writes the raw HTML to `S3`, and emits an event to `Kafka page-fetched`. It does *not* parse — that's a separate stage.
-3. **Parse + discover.** `Kafka` → `Parser + Link Extractor`. The parser extracts links, makes them absolute and normalized, and passes them to the `URL Filter + Bloom filter`; only genuinely unseen URLs loop back into the `URL Frontier`, which is how the crawl expands without re-crawling.
-4. **Dedup + store.** The parser also feeds `Content Dedup (simhash)`, so near-identical pages aren't stored twice; the surviving pages' metadata lands in the `Metadata DB (Cassandra)`. Independently, the `Indexer` reads the same Kafka topic as its own consumer group.
+**Flow:** `Seed URLs` enter the `URL Frontier`, which hands URLs to `Fetcher workers` by priority *and* per-domain politeness — releasing a domain's next URL only once its delay elapses. A `Fetcher` checks the `DNS cache` + `robots.txt cache` (both would otherwise stall it), pulls the page from the `Internet`, writes raw HTML to `S3`, and emits to `Kafka page-fetched` — it does *not* parse. `Kafka` → `Parser + Link Extractor`: extracts links, makes them absolute + normalized, passes to `URL Filter + Bloom filter`; only genuinely unseen URLs loop back into the `URL Frontier`. The parser also feeds `Content Dedup (simhash)` so near-identical pages aren't stored twice; surviving metadata → `Metadata DB (Cassandra)`. Independently the `Indexer` reads the same Kafka topic as its own consumer group.
 
-**What lives where, and why:**
-- **URL Frontier** — the brain: what to crawl and when. It holds priority queues *and* per-domain politeness queues, is sharded by domain (so politeness is local), and is disk-backed (RocksDB) because billions of pending URLs can't live in RAM.
-- **Fetcher workers** — async HTTP with ~500 connections each, a timeout, a 5 MB cap, and a redirect limit; async because the work is network-wait, not CPU.
-- **DNS + robots.txt cache** — DNS resolution is 10–200ms and robots.txt is a separate fetch; caching both (robots ~24 hr) is what keeps fetchers busy instead of idle.
-- **Kafka page-fetched** — *not* for throughput (~1K/sec is trivial); it earns its place by decoupling fetch from parse (a parser crash can't stop fetching), giving two consumer groups (parser + indexer), and offering 7-day replay to re-parse after a bug without re-fetching. SQS/SNS wouldn't give the replay.
-- **URL Filter + Bloom** — drops URLs we've already seen, blocked domains, and trap patterns. The Bloom filter is sharded with the frontier nodes (~12 GB / N nodes), so there's no separate Redis to operate.
-- **S3** — the ~100 TB of raw HTML blobs, cheap and durable.
-- **Metadata DB (Cassandra)** — ~1 TB of per-page metadata at write-heavy, key-lookup access — exactly what a wide-column store is built for.
+**What lives where:** **URL Frontier** — the brain: priority queues *and* per-domain politeness queues, sharded by domain (politeness local), disk-backed (RocksDB) since billions of pending URLs can't live in RAM. **Fetcher workers** — async HTTP, ~500 connections each, timeout, 5 MB cap, redirect limit; async because the work is network-wait. **DNS + robots.txt cache** — DNS is 10–200ms, robots is a separate fetch; caching both (robots ~24 hr) keeps fetchers busy. **Kafka page-fetched** — not for throughput (~1K/sec trivial) but to decouple fetch from parse (a parser crash can't stop fetching), give two consumer groups (parser + indexer), and 7-day replay to re-parse after a bug without re-fetching (SQS/SNS lack replay). **URL Filter + Bloom** — drops seen URLs, blocked domains, trap patterns; Bloom sharded with frontier nodes (~12 GB / N), no separate Redis. **S3** — ~100 TB raw HTML, cheap + durable. **Metadata DB (Cassandra)** — ~1 TB, write-heavy, key-lookup — what wide-column is built for.
 
-**Requirement → component map:** FR1 → Frontier, Fetchers, Parser, URL Filter. FR2 → S3, Kafka, Metadata DB. FR3 → robots cache + per-domain queues. FR4 → `next_crawl_at` + Frontier priority.
+**Requirement → component:** FR1 → Frontier, Fetchers, Parser, URL Filter. FR2 → S3, Kafka, Metadata DB. FR3 → robots cache + per-domain queues. FR4 → `next_crawl_at` + Frontier priority.
 
 ## Step 7: Main flow: crawling one URL
 
@@ -188,19 +175,19 @@ S3 layout:
   s3://crawl/2026/10/03/<url_hash>.html.gz
 ```
 
-- **Cassandra** holds the metadata: billions of rows, write-heavy, and only ever read by key — so its linear write scaling and built-in sharding fit, and we don't miss the joins a relational DB would offer.
-- **S3** holds the raw HTML, but we batch small pages into big **WARC files** because millions of tiny objects are slow and costly on S3.
-- The **Bloom filter** lives in memory on each frontier node (covering just that node's own domains), with an hourly S3 snapshot so a crash can reload it.
+- **Cassandra** for metadata: billions of rows, write-heavy, read only by key → linear write scaling + built-in sharding fit, and joins aren't missed.
+- **S3** for raw HTML, batching small pages into big **WARC files** since millions of tiny objects are slow/costly on S3.
+- The **Bloom filter** lives in RAM on each frontier node (just that node's domains), with an hourly S3 snapshot for crash reload.
 
-**Why not one database for everything?** The three data shapes here could not be more different: the seen-set needs a 12 GB in-RAM membership check per link (Bloom), the raw pages are a 100 TB write-once blob store (S3), and the metadata is a billions-row key-lookup table (Cassandra). Forcing the raw HTML into Cassandra would explode its storage and ruin its write path; forcing the seen-set into a database would mean billions of disk reads where a RAM bit-check suffices. Each store is picked for the one access pattern it serves, and nothing shares a store it doesn't need to.
+**Why not one database?** Three very different shapes: the seen-set needs a 12 GB in-RAM check per link (Bloom), raw pages are 100 TB write-once blobs (S3), metadata is a billions-row key-lookup table (Cassandra). Raw HTML in Cassandra would explode storage and ruin its write path; the seen-set in a DB would mean billions of disk reads where a RAM bit-check suffices. Each store serves its one access pattern.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
 ### 9.1 URL Frontier: priority + politeness
-**Requirement it serves:** politeness (the hard rule) while still hitting throughput.
-The frontier has to satisfy two goals that pull against each other — crawl important pages first, but never exceed one domain's rate — so the classic **Mercator** design splits it into two levels of queues:
-1. **Front queues (priority):** each new URL is scored (PageRank, domain importance, freshness need) and dropped into a high / medium / low queue; the selector pulls from high far more often, so important pages lead.
-2. **Back queues (politeness):** a per-domain FIFO plus a **min-heap** keyed on `(next_allowed_time, domain)`. A fetcher pops the domain whose next-allowed time has arrived, fetches exactly one URL, and sets `next_allowed_time = now + crawl_delay`. This is what guarantees the 1 req/sec rule mechanically rather than by hope.
+**Requirement:** politeness (the hard rule) while still hitting throughput.
+Two goals pull against each other — crawl important pages first, never exceed a domain's rate — so the classic **Mercator** design splits into two queue levels:
+1. **Front queues (priority):** each URL scored (PageRank, domain importance, freshness) → high / medium / low; the selector pulls from high far more often.
+2. **Back queues (politeness):** per-domain FIFO + a **min-heap** keyed on `(next_allowed_time, domain)`. A fetcher pops the domain whose time has arrived, fetches exactly one URL, sets `next_allowed_time = now + crawl_delay` — guaranteeing 1 req/sec mechanically, not by hope.
 
 ```mermaid
 flowchart LR
@@ -218,27 +205,27 @@ flowchart LR
   HP --> W["Fetchers"]
 ```
 
-The frontier is **sharded by domain hash** so a domain always lives on one node — that's what makes politeness local and lets us skip a distributed lock entirely. And because there are billions of pending URLs across hundreds of thousands of per-domain queues, the queues are disk-backed (RocksDB) with only the heads in memory; Kafka doesn't fit here precisely because we need that many independent per-domain queues, not a handful of topics.
+The frontier is **sharded by domain hash** so a domain always lives on one node — that makes politeness local, no distributed lock. With billions of pending URLs across hundreds of thousands of per-domain queues, queues are disk-backed (RocksDB), heads in memory; Kafka doesn't fit because we need that many independent queues, not a handful of topics.
 
 ### 9.2 URL dedup: Bloom filter
-**Requirement it serves:** duplicate fetches < ~1%.
-Before a URL ever enters the frontier we need to know "have we seen this?" — but the honest answer, an exact 500 GB set, is too big to consult per link. Two steps solve it. First **normalize** so trivially-different URLs collapse to one key: lowercase the host, drop the default port, drop the `#fragment`, sort the query params, and strip tracking junk like `utm_*`. Then ask the **Bloom filter**: `mightContain(url)` returning no means *definitely* new, so we enqueue; returning yes means *probably* seen, so we skip. The filter can false-positive (~1% of genuinely new URLs get skipped — acceptable) but never false-negatives, so we never re-crawl something it says is new. When we truly need certainty (e.g. a recrawl decision), a Bloom positive triggers an exact Cassandra lookup.
+**Requirement:** duplicate fetches < ~1%.
+Before a URL enters the frontier: "have we seen this?" — but an exact 500 GB set is too big per link. Two steps. **Normalize** so trivially-different URLs collapse: lowercase host, drop default port, drop `#fragment`, sort query params, strip `utm_*`. Then the **Bloom filter**: `mightContain` returning no = *definitely* new → enqueue; yes = *probably* seen → skip. It false-positives (~1% of new URLs skipped — acceptable) but never false-negatives, so we never re-crawl something it calls new. When certainty is needed (recrawl decision), a Bloom positive triggers an exact Cassandra lookup.
 
 ### 9.3 Content dedup: hash and simhash
-**Requirement it serves:** duplicate content is never stored or indexed.
-URL dedup isn't enough — ~30% of the web is duplicate or mirrored content served at different URLs. So we dedup the *content* too, in two layers. For **exact** duplicates we hash the page (SHA-256 / MD5); if the hash already exists we don't store it again, just link to the canonical copy. For **near-duplicates** — the same article wrapped in different ads or timestamps — an exact hash fails, so we compute a 64-bit **SimHash** and treat pages within Hamming distance ≤ 3 as the same. We also respect the page's own `<link rel="canonical">` hint.
+**Requirement:** duplicate content is never stored or indexed.
+URL dedup isn't enough — ~30% of the web is duplicate/mirrored content at different URLs. Two layers. **Exact** duplicates: hash the page (SHA-256 / MD5); if seen, link to the canonical copy instead of storing again. **Near-duplicates** (same article, different ads/timestamps): exact hash fails, so compute a 64-bit **SimHash** and treat Hamming distance ≤ 3 as same. Also respect the page's `<link rel="canonical">`.
 
 ### 9.4 Crawler traps and bad sites
-**Requirement it serves:** robustness — the crawl never gets stuck.
-The web is full of traps that can trap a naive crawler forever, so we bound every dimension. **Infinite URL spaces** — calendars that go `/2026/10/04` forever, session IDs, `?page=1..∞` — are contained with a **max depth**, a **max URL length** (~2,000 chars), a **max pages per domain** per cycle, and detection of repeating path segments (`/a/b/a/b/a/b`). **Slow or hostile servers** are handled with a 10s timeout, a max response size, and per-domain back-off when the error rate climbs. Known spam/malicious domains go on a blocklist.
+**Requirement:** robustness — the crawl never gets stuck.
+Bound every dimension. **Infinite URL spaces** (calendars going `/2026/10/04` forever, session IDs, `?page=1..∞`): contain with **max depth**, **max URL length** (~2,000 chars), **max pages per domain** per cycle, and repeating path-segment detection (`/a/b/a/b/a/b`). **Slow/hostile servers:** 10s timeout, max response size, per-domain back-off when error rate climbs. Known spam/malicious domains → blocklist.
 
-**Trade-off:** the depth and page-count limits mean some genuine deep pages get missed.
+**Trade-off:** depth and page-count limits miss some genuine deep pages.
 
 ### 9.5 Recrawl and freshness
-**Requirement it serves:** news ~15 min, the rest ~1 month.
-Pages change at wildly different rates, so a fixed recrawl interval is wasteful. Each URL carries a `next_crawl_at` (a news homepage every 15 min, a blog post monthly), and we make it **adaptive**: if a recrawl finds the same `content_hash` we double the interval, and if the content changed we halve it — so stable pages drift toward rare checks and volatile ones toward frequent ones. To avoid wasting the bandwidth budget, we use a **conditional GET** (`If-Modified-Since` / `ETag`): an unchanged page returns 304 with no body. Due URLs re-enter the frontier with priority, and `sitemap.xml`'s `lastmod` is an extra freshness signal.
+**Requirement:** news ~15 min, the rest ~1 month.
+Pages change at wildly different rates → a fixed interval is wasteful. Each URL carries `next_crawl_at` (news homepage 15 min, blog post monthly), made **adaptive**: same `content_hash` on recrawl → double the interval, changed → halve it, so stable pages drift to rare checks and volatile to frequent. Use a **conditional GET** (`If-Modified-Since` / `ETag`): unchanged → 304, no body. Due URLs re-enter the frontier with priority; `sitemap.xml`'s `lastmod` is an extra signal.
 
-**Trade-off:** the bandwidth budget is split between recrawling known pages and discovering new ones.
+**Trade-off:** the bandwidth budget splits between recrawling known pages and discovering new ones.
 
 ## Step 10: Decision table (what we chose, why, and what we did not)
 

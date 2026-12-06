@@ -10,15 +10,15 @@ askedAt: [Google, Meta, Amazon, InMobi, Flipkart, Uber]
 
 # Design Ad Click Aggregator
 
-**In one line:** every time a user clicks an ad, we record the click, redirect them to the advertiser's site in under 50 ms, and show the advertiser per-ad per-minute counts on a dashboard. The twist that makes this hard: those counts feed **billing**, so a wrong count is wrong money — an undercount cheats us, an overcount cheats the advertiser.
+**In one line:** on every ad click we record it, redirect to the advertiser in under 50 ms, and show per-ad per-minute counts on a dashboard. The twist: those counts feed **billing**, so a wrong count is wrong money — undercount cheats us, overcount cheats the advertiser.
 
-**What the interviewer is really testing:** whether you can run two pipelines with different guarantees off the same stream. The dashboard wants freshness (counts within a minute) and will tolerate a tiny error; billing wants exactness and can wait until tomorrow. So the real skills are a fast ingestion path that never loses a click, stream processing with event-time windows and watermarks for the live view, true exactly-once counting, an OLAP store for sub-second slice-and-dice, and a nightly batch recount that reconciles the numbers before anyone is billed.
+**What's being tested:** running two pipelines with different guarantees off the same stream. The dashboard wants freshness (counts within a minute) and tolerates tiny error; billing wants exactness and can wait until tomorrow. Real skills: a fast ingestion path that never loses a click, stream processing with event-time windows + watermarks, true exactly-once counting, an OLAP store for sub-second slice-and-dice, and a nightly batch recount that reconciles before anyone is billed.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-The one question that reshapes everything is "how accurate must billing be" — so establish that and the rough scale before drawing. Each answer below moves the design:
+The one question that reshapes everything is "how accurate must billing be" — establish that and rough scale first. Each answer moves the design:
 
 | You ask | Typical answer | Impact on design |
 |---|---|---|
@@ -39,21 +39,21 @@ The one question that reshapes everything is "how accurate must billing be" — 
 
 **Out of scope:** impressions/CTR, ML fraud (basic `click_id` dedup is in scope), ad serving/auction, invoice UI.
 
-**Non-functional (in priority order).** Accuracy sits above latency here, which is unusual and worth stating, because it is why we accept a slower, two-pipeline design:
-1. **Accuracy first.** Counts must be exactly-once and a click must never be lost, because they become invoices. We will pay for this with a redundant batch recount.
-2. **Latency.** The redirect must be p99 < 50 ms (a slow redirect loses the user and the click), and a dashboard query p99 < 1 sec.
-3. **Freshness.** The dashboard can be up to ~1 min stale, which is what lets us aggregate in streaming windows instead of counting every click live.
+**Non-functional (in priority order)** — accuracy above latency (unusual, worth stating), which is why we accept a slower two-pipeline design:
+1. **Accuracy first.** Counts exactly-once, a click never lost — they become invoices. Pay for it with a redundant batch recount.
+2. **Latency.** Redirect p99 < 50 ms (a slow redirect loses user + click); dashboard query p99 < 1 sec.
+3. **Freshness.** Dashboard up to ~1 min stale — this is what lets us aggregate in streaming windows instead of counting live.
 4. **Scale:** 50K QPS peak, ~1B clicks/day, 1 year retention.
 
-**CAP choice:** ingestion chooses **availability** — we redirect the user even if Kafka is momentarily down, buffering the click locally, because losing the user is worse than briefly buffering. The dashboard is eventual (~1 min). Billing chooses **strong consistency** and is only final after the nightly batch recount, so the two parts of the system get opposite guarantees on purpose.
+**CAP choice:** ingestion → **availability** (redirect even if Kafka is momentarily down, buffer locally — losing the user is worse). Dashboard eventual (~1 min). Billing → **strong consistency**, final only after the nightly recount — the two parts get opposite guarantees on purpose.
 
 ## Step 3: Estimation (only what changes the design)
 
-The numbers here matter less for raw volume and more for *shape* — they explain why we pre-aggregate and why Kafka is here for replay, not throughput:
+The numbers matter less for volume, more for *shape* — why we pre-aggregate and why Kafka is for replay, not throughput:
 
-- **The write rate isn't huge, but per-click updates would create hot rows.** 1B clicks/day is ≈ **12K QPS average, 50K peak** — not an impossible write rate by itself. The problem is an `UPDATE count+1` per click hammering the same popular ad's row, so we **pre-aggregate** into per-minute counts instead. Note what this means: Kafka earns its place here through **replay + 2 consumers**, *not* raw throughput (see Step 6).
-- **Raw data is large, so it goes to cheap storage.** At ~200 bytes/event that's **200 GB/day** of raw clicks, which lands in S3; only the aggregates live in the query store.
-- **Aggregation collapses the row count by orders of magnitude.** 10M ads × 1440 minutes is a theoretical 14B rows/day, but only active ads produce rows, so it's closer to **~100M rows/day** — a size an OLAP store handles comfortably.
+- **Write rate ~12K QPS avg, 50K peak** (1B/day) — not huge. The problem is an `UPDATE count+1` per click hammering the same popular ad's row → **pre-aggregate** into per-minute counts. So Kafka earns its place on **replay + 2 consumers**, *not* throughput (Step 6).
+- **Raw data ~200 GB/day** (~200 bytes/event) → lands in S3; only aggregates live in the query store.
+- **Aggregation collapses rows** — 10M ads × 1440 min is a theoretical 14B rows/day, but only active ads produce rows → ~**100M rows/day**, which an OLAP store handles comfortably.
 
 > **Say:** "I aggregate into 1-minute windows — one row per ad per minute per (country, device) — so 50K clicks/sec collapses to ~1K rows/sec written, which is why the DB never sees hot rows."
 
@@ -85,16 +85,13 @@ GET /campaigns/{id}/top-ads?window=1h&n=10    → [{adId, count}]
 
 ## Step 6: High-level design
 
-Start with the obvious version and let the requirements dismantle it, adding each component for a named reason.
+Start with the obvious version and let the requirements dismantle it:
 
-**v1 — the strawman.** The click service inserts every click into Postgres, and the dashboard runs `GROUP BY ad_id, minute` on demand. This is fine up to ~1K/sec and is worth saying. Now break it:
-
-1. **The dashboard `GROUP BY` can't scan 1B rows/day in under a second.** → Pre-aggregate: compute per-minute counts once and store them in an **OLAP store (Druid/ClickHouse)** so dashboard reads are over ~100M small rows, not a billion raw ones.
-2. **Two different readers need the same clicks, and we must survive bugs.** The live aggregator and the raw archiver both need every click, and if the aggregator has a bug we need to recount. → Put clicks on **Kafka** — two consumers (the stream job and an S3 sink) and a 7-day replay window. (This, not 50K QPS, is why Kafka is here.)
-3. **Counting correctly over time needs real stream semantics.** Clicks arrive out of order and late, and billing can't double-count on a restart. → Use **Flink** with event-time windows, watermarks and exactly-once checkpoints to produce the per-minute rollups.
-4. **Streaming is "good enough", but billing needs "exact".** No streaming system is perfectly trustworthy for money. → Keep a cheap raw copy in **S3** and run a nightly **Spark** batch that recounts from scratch and reconciles — billing is paid from the batch numbers, the dashboard from the stream.
-
-That reasoning produces this architecture:
+- **v1:** the click service inserts every click into Postgres, the dashboard runs `GROUP BY ad_id, minute` on demand. Fine up to ~1K/sec (worth saying). Now break it:
+- **The dashboard `GROUP BY` can't scan 1B rows/day in under a second** → pre-aggregate per-minute counts into an **OLAP store (Druid/ClickHouse)** so reads are over ~100M small rows, not a billion.
+- **Two readers need the same clicks, and we must survive bugs** (live aggregator + raw archiver both need every click; an aggregator bug needs a recount) → clicks on **Kafka**, two consumers (stream job + S3 sink), 7-day replay. (This, not 50K QPS, is why Kafka is here.)
+- **Counting correctly over time needs real stream semantics** (clicks arrive out of order + late; no double-count on restart) → **Flink** with event-time windows, watermarks, exactly-once checkpoints.
+- **Streaming is "good enough", billing needs "exact"** → keep a cheap raw copy in **S3** + a nightly **Spark** batch that recounts from scratch and reconciles — billing from batch, dashboard from stream.
 
 ```mermaid
 flowchart LR
@@ -111,19 +108,9 @@ flowchart LR
   Q --> OL
 ```
 
-**Walk one click through it:**
-1. **Click (write).** The user's browser hits the Click Service, which verifies the signed `click_id`, writes the click to the **Kafka clicks topic** with `acks=all` (so it's durably committed before we respond), then 302-redirects the user to the advertiser. The service is stateless, so the whole thing stays under 50 ms.
-2. **Real-time path.** **Flink** consumes from Kafka, aggregates over event-time windows with watermarks (and exactly-once checkpoints), and writes per-minute rollups into the **OLAP store (Druid/ClickHouse)**. This is the path that keeps the dashboard ~1 min fresh.
-3. **Batch path (accuracy).** From the *same* Kafka topic, an **S3 sink** keeps a cheap raw copy of every click. Nightly, **Spark** recounts from that raw data exactly and writes corrected numbers to **OLAP** and the authoritative totals to the **Billing DB**.
-4. **Dashboard read.** The advertiser's query goes through the Query Service, which picks the right rollup (minute/hour/day) and returns slice-and-dice from **OLAP** in under 1 sec.
+**Flow:** The browser hits the Click Service → verifies the signed `click_id` → writes to the **Kafka clicks topic** with `acks=all` (durably committed before responding) → 302-redirects to the advertiser. Stateless, so the whole thing stays under 50 ms. **Flink** consumes from Kafka, aggregates over event-time windows with watermarks + exactly-once checkpoints, writes per-minute rollups into the **OLAP store** — keeping the dashboard ~1 min fresh. From the *same* topic an **S3 sink** keeps a cheap raw copy; nightly **Spark** recounts exactly and writes corrected numbers to **OLAP** + authoritative totals to the **Billing DB**. The advertiser's query → Query Service picks the right rollup (minute/hour/day) → slice-and-dice from **OLAP** under 1 sec.
 
-**What lives where, and why:**
-- **Click Service** — stateless and thin, because the only hard requirement on it is a < 50 ms redirect; keeping it stateless lets it scale horizontally with the traffic.
-- **Kafka clicks topic** — the durable log that fans out to two consumers (Flink and the S3 sink) and offers a 7-day replay so we can recount after a Flink bug or crash. It is here for *replay and fan-out*, not throughput — an important thing to say out loud, since 50K/sec alone wouldn't justify it over SQS.
-- **Flink** — the only option that cleanly does event-time windows, watermarks for late data, and exactly-once checkpoints together; ClickHouse materialized views or Spark micro-batch each fall short on one of those.
-- **OLAP (Druid/ClickHouse)** — columnar, sorted by time and ad, so a dashboard `GROUP BY` over ~100M rows/day returns in milliseconds, which Postgres cannot.
-- **S3 raw clicks** — a cheap immutable copy of every click and the source of truth for the nightly recount; object storage is the right home for 200 GB/day of append-only data.
-- **Billing DB** — Spark's exact daily totals, the numbers advertisers are actually invoiced from, kept in a plain relational store because that's where correctness and auditability matter most.
+**What lives where:** **Click Service** = stateless + thin (only hard requirement is a < 50 ms redirect; stateless → scales horizontally). **Kafka clicks topic** = durable log fanning out to 2 consumers (Flink + S3 sink) + 7-day replay to recount after a Flink bug — here for *replay + fan-out*, not throughput (50K/sec alone wouldn't justify it over SQS). **Flink** = the only option that cleanly does event-time windows + watermarks + exactly-once checkpoints together (ClickHouse MVs or Spark micro-batch each fall short on one). **OLAP (Druid/ClickHouse)** = columnar, time+ad-sorted, so a `GROUP BY` over ~100M rows/day returns in ms (Postgres can't). **S3 raw clicks** = cheap immutable copy, source of truth for the recount; right home for 200 GB/day append-only. **Billing DB** = Spark's exact daily totals, what advertisers are invoiced from, relational for correctness + auditability.
 
 ## Step 7: Main flow: from click to dashboard
 
@@ -164,29 +151,29 @@ ad_clicks_1m(ad_id, campaign_id, minute_ts, country, device, clicks)
 ad_clicks_1h, ad_clicks_1d   -- materialized views
 ```
 
-**Why not one database for everything?** Because the three stages want opposite things. The dashboard needs fast aggregation over huge row counts, which is exactly what a columnar OLAP engine is built for — sorted by `(ad_id, minute_ts)` and partitioned by day, it answers a `GROUP BY` in milliseconds where Postgres would take seconds. The raw clicks are a 200 GB/day firehose that is only ever read once, by the batch job, so paying for a database there is wasteful — S3 Parquet is cheap, immutable and scans well. And the final billing totals are small but legally important, so they live in Postgres where ACID correctness and auditability are the whole point. The hour and day rollups are materialized views over the minute table, so a "last 1 year" query hits the day table instead of scanning a year of minutes.
+**Why not one database?** The three stages want opposite things. The dashboard needs fast aggregation over huge row counts — exactly a columnar OLAP engine, sorted by `(ad_id, minute_ts)` + partitioned by day, answering a `GROUP BY` in ms where Postgres takes seconds. The raw clicks are a 200 GB/day firehose read only once (by the batch) → a DB is wasteful, S3 Parquet is cheap, immutable, scans well. Final billing totals are small but legally important → Postgres, where ACID + auditability are the point. Hour/day rollups are materialized views over the minute table, so "last 1 year" hits the day table, not a year of minutes.
 
 ## Step 9: Deep dives (where the interviewer will push)
 
 ### 9.1 Exactly-once counting
-**Requirement it serves:** every click counted exactly once, because it's money.
-"Exactly-once" isn't one trick — it's three different duplicate sources, each closed separately. First, a **user double-clicks or a bot refreshes**, producing two clicks with the same `click_id`; Flink keeps keyed state `seen(click_id)` with a 10-min TTL and drops the repeat. Second, the **Click Service retries** its Kafka write after a timeout, which would duplicate the message; the idempotent producer (`enable.idempotence=true`) makes that retry a no-op. Third, **Flink itself restarts** and reprocesses from an old offset; checkpoints snapshot the Kafka offset and the window state together, and the sink upserts on `(ad_id, minute)`, so a replay overwrites the same cell rather than adding to it. And as a final safety net, anything that still slips through streaming is corrected by the nightly batch.
-*Trade-off:* all that dedup state plus checkpointing makes the Flink job heavy and slow to restart — but that's the price of a count you can put on an invoice.
+**Requirement:** every click counted exactly once, because it's money.
+"Exactly-once" isn't one trick — three duplicate sources, each closed separately. **User double-clicks / bot refreshes** → two clicks, same `click_id`; Flink keeps keyed state `seen(click_id)` (10-min TTL) and drops the repeat. **Click Service retries** its Kafka write after a timeout → the idempotent producer (`enable.idempotence=true`) makes the retry a no-op. **Flink restarts** from an old offset → checkpoints snapshot the Kafka offset + window state together, and the sink upserts on `(ad_id, minute)`, so a replay overwrites the same cell. Final net: anything that slips through is corrected by the nightly batch.
+*Trade-off:* all that dedup state + checkpointing makes Flink heavy and slow to restart — the price of a count you can invoice.
 
 ### 9.2 Windows, late events and watermarks
-**Requirement it serves:** ~1 min freshness with each click counted in the minute it actually happened.
-The subtlety is that a click's arrival time isn't its real time — network and Kafka lag mean a 12:05 click can show up at 12:06. If we windowed on *processing time*, that click would land in the wrong minute and the counts would be wrong. So we use **event time** with a **tumbling 1-minute** window keyed on the click's own timestamp. The open question then is: when do we decide a minute is "done"? That's the **watermark** — set to `max_event_ts - 30 sec`, so when the stream's clock crosses 12:06 we're confident the 12:05 window is complete and we emit it. Stragglers that arrive after that are **late events**: we keep upserting them for `allowedLateness` of 5 min, and anything later than that is sent to a side output, written to S3, and picked up by the nightly batch.
-*Trade-off:* the watermark is a dial between freshness and accuracy — a larger lag catches more late clicks but delays the dashboard, a smaller one is fresher but pushes more clicks into the late path.
+**Requirement:** ~1 min freshness with each click counted in the minute it actually happened.
+A click's arrival time isn't its real time — network + Kafka lag mean a 12:05 click shows up at 12:06. Windowing on *processing time* would land it in the wrong minute. So **event time** with a **tumbling 1-minute** window keyed on the click's own timestamp. When is a minute "done"? The **watermark** = `max_event_ts - 30 sec`, so when the stream clock crosses 12:06 we emit the 12:05 window. Stragglers after that are **late events**: upserted for `allowedLateness` of 5 min, anything later goes to a side output → S3 → nightly batch.
+*Trade-off:* the watermark is a freshness-vs-accuracy dial — larger lag catches more late clicks but delays the dashboard, smaller is fresher but pushes more into the late path.
 
 ### 9.3 Hot ad partitioning
-**Requirement it serves:** one viral ad must not lag the whole pipeline.
-If we key the stream by `ad_id`, a single viral ad — say the headline IPL banner at 20K QPS — maps to one Kafka partition and one Flink task, which overloads while every other task sits idle. The fix is **salting**: key by `ad_id + random(0..N-1)` so the hot ad's clicks spread across N tasks that each keep a partial count, then a second stage sums those partials back by `ad_id`. We only salt the handful of known hot ads (by config, or by dynamic detection), because salting every ad would add overhead for no benefit on the 99% that aren't hot.
-*Trade-off:* the two-stage aggregation adds a little latency and code complexity, paid only where a single partition would otherwise melt.
+**Requirement:** one viral ad must not lag the whole pipeline.
+Keying by `ad_id`, a single viral ad — the headline IPL banner at 20K QPS — maps to one Kafka partition + one Flink task, which overloads while others sit idle. Fix: **salting** — key by `ad_id + random(0..N-1)` so the hot ad spreads across N tasks each keeping a partial count, then a second stage sums partials back by `ad_id`. Only salt the handful of known hot ads (config or dynamic detection); salting every ad adds overhead for no benefit on the 99% that aren't hot.
+*Trade-off:* two-stage aggregation adds a little latency + complexity, paid only where a single partition would melt.
 
 ### 9.4 Batch reconciliation (Lambda style)
-**Requirement it serves:** 100% billing accuracy, verified independently of the stream.
-The streaming path is fast but it's a complex, stateful system, and complex systems have bugs you don't notice until the money is wrong. So we run a second, dumb-but-correct path. Kafka Connect lands raw clicks in S3 as hourly Parquet, and a nightly **Spark** job recounts from scratch — distinct on `click_id`, grouped by `(ad_id, minute)` — which is the exact truth with no windowing or watermarks to get wrong. We then compare it to the streaming numbers; if the difference exceeds a threshold it alerts and overwrites the OLAP figures, and **billing is always taken from the batch, never the stream**. When the interviewer asks "why not Kappa (Flink only)?", the honest answer is that Flink alone can be correct if replay and exactly-once are rock-solid — but for billing, a cheap independent double-check is worth it.
-*Trade-off:* you run and maintain two pipelines, and final billing numbers are a day late — an easy price for never billing an advertiser wrong.
+**Requirement:** 100% billing accuracy, verified independently of the stream.
+The streaming path is fast but complex and stateful, and complex systems have bugs you don't notice until the money is wrong. So run a second, dumb-but-correct path. Kafka Connect lands raw clicks in S3 as hourly Parquet, and a nightly **Spark** job recounts from scratch — distinct on `click_id`, grouped by `(ad_id, minute)` — exact truth with no windowing/watermarks to get wrong. Compare to the stream; if the diff exceeds a threshold it alerts + overwrites OLAP, and **billing is always from the batch, never the stream**. "Why not Kappa (Flink only)?" — Flink alone can be correct if replay + exactly-once are rock-solid, but for billing a cheap independent double-check is worth it.
+*Trade-off:* two pipelines to maintain, and final billing is a day late — an easy price for never billing an advertiser wrong.
 
 ## Step 10: Decision table (what we chose, why, and what we did not)
 

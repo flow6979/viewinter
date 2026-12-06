@@ -10,15 +10,15 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 
 # Design a Distributed Key-Value Store / Distributed Cache
 
-**In one line:** `put(key, value)` / `get(key)` spread across thousands of machines (DynamoDB / Cassandra / Redis Cluster), where **data is never lost, the system keeps serving when a machine dies, and reads/writes stay single-digit-ms**. The whole interview comes down to three forces in tension: **spread data evenly, keep enough copies to survive failures, and decide how much consistency you'll trade for availability.**
+**In one line:** `put(key, value)` / `get(key)` across thousands of machines (DynamoDB / Cassandra / Redis Cluster), where **data is never lost, the system keeps serving when a machine dies, and reads/writes stay single-digit-ms**. Three forces in tension: **spread data evenly, keep enough copies to survive failures, and decide how much consistency you'll trade for availability.**
 
-**What the interviewer is really testing:** can you reason about partitioning with consistent hashing, do the replication + quorum math (R + W > N), state and defend a CAP trade-off, and make the cluster self-heal — because at this scale a node is failing somewhere every day and nobody is paging a human for it.
+**What's being tested:** partitioning with consistent hashing, the replication + quorum math (R + W > N), stating and defending a CAP trade-off, and making the cluster self-heal — because at this scale a node fails somewhere every day with no human in the loop.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-A "KV store" can be a durable Dynamo-style database or a Redis-style cache, and the two diverge sharply, so pin down which first. Each answer below changes the architecture, so ask before you draw:
+A "KV store" can be a durable Dynamo-style database or a Redis-style cache — they diverge sharply, so pin down which first. Each answer changes the architecture:
 
 | You ask | Typical answer | Effect on design |
 |---|---|---|
@@ -40,22 +40,20 @@ A "KV store" can be a durable Dynamo-style database or a Redis-style cache, and 
 
 **Out of scope:** range scans, transactions, secondary indexes, multi-key ops.
 
-**Non-functional — in priority order.** This order *is* the CAP stance made concrete, so state it deliberately:
-1. **Availability first.** 99.99% reads and writes, even with a node, rack, or AZ down. For a Dynamo-style store the whole point is to take a write on any live replica — this is what ranks us AP and drives leaderless design.
-2. **Durability.** An acked write is never lost. We get this by keeping N=3 copies in different AZs, so no single fire/outage takes the last copy.
-3. **Latency.** p99 < 10ms in-DC. This is why storage is an LSM tree (sequential writes) with a memory cache and bloom filters, not a B-tree hammered by random writes.
-4. **Scale with auto-rebalance.** 100TB, 1M QPS, read:write 4:1, and adding nodes must rebalance automatically — which is exactly why it's consistent hashing, not `hash mod N`.
-5. **Self-healing.** Failures happen daily, so detection, hinted handoff, and repair must be built-in, not a human running a script.
+**Non-functional** (this order *is* the CAP stance made concrete):
+- **Availability first** — 99.99% reads/writes even with a node/rack/AZ down; take a write on any live replica → ranks us AP, drives leaderless design.
+- **Durability** — an acked write is never lost → N=3 copies in different AZs, so no single fire/outage takes the last copy.
+- **Latency** — p99 < 10ms in-DC → LSM tree (sequential writes) + memory cache + bloom filters, not a B-tree hammered by random writes.
+- **Scale + auto-rebalance** — 100TB, 1M QPS, read:write 4:1; adding nodes rebalances automatically → consistent hashing, not `hash mod N`.
+- **Self-healing** — failures daily → detection, hinted handoff, repair built-in, not a human running a script.
 
-**CAP choice:** **AP by default** (Dynamo): during a partition we accept writes on both sides and converge later, trading consistency for always-on writes. A client that needs more can dial up to QUORUM or ALL (W=ALL / R=ALL leans toward CP), paying for it in latency and availability. The point is the trade-off is *tunable per request*, not fixed.
+**CAP:** **AP by default** (Dynamo) — during a partition accept writes on both sides and converge later, trading consistency for always-on writes. A client can dial up to QUORUM or ALL (W=ALL / R=ALL leans CP) at the cost of latency/availability. The point: the trade-off is *tunable per request*, not fixed.
 
 ## Step 3: Estimation — only the numbers that change the design
 
-Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
-
-- **The data size sets the node count, which sets the failure rate.** 100TB at RF 3 is **300TB raw**; at ~2TB SSD per node that's **~150 nodes**. This number matters less for capacity than for what it implies next.
-- **Per-node load is modest — the hard part isn't throughput.** 1M QPS = 800K reads + 200K writes. Under QUORUM a read touches 2 replicas and a write all 3, so ~2.2M replica ops/sec across 150 nodes ≈ **~15K ops/sec/node** — comfortable for an SSD + memory cache. So the design pressure is *not* raw throughput; it's failures and consistency.
-- **At 150 nodes, failure is the normal case, not the exception.** With that many machines something is down almost every day. That single fact is why detection (gossip), temporary-failure handling (hinted handoff), and drift repair (read repair + Merkle anti-entropy) are first-class parts of the design, not afterthoughts — there is no human in the loop.
+- **Data size sets node count, which sets the failure rate.** 100TB at RF 3 = **300TB raw**; ~2TB SSD/node → **~150 nodes**. Matters less for capacity than for what it implies next.
+- **Per-node load is modest — throughput isn't the hard part.** 1M QPS = 800K reads + 200K writes; under QUORUM a read hits 2 replicas, a write all 3 → ~2.2M replica ops/sec over 150 nodes ≈ **~15K/node** (easy for SSD + cache). The pressure is failures and consistency, not raw throughput.
+- **At 150 nodes, failure is the normal case.** Something is down almost daily → detection (gossip), temporary-failure handling (hinted handoff), and drift repair (read repair + Merkle anti-entropy) are first-class, not afterthoughts.
 
 > **Say:** "Per-node throughput is easy; the real design problem is that at 150 nodes failures are daily, so detection, hinted handoff, and repair have to be built in with no manual steps."
 
@@ -88,16 +86,15 @@ DELETE /kv/{key}                                                 → tombstone w
 
 ## Step 6: High-level design
 
-The clearest way to design this live is to build the simplest thing that works, then let each requirement knock it over.
+Start simple, then let each requirement break it:
 
-**v1 — the strawman.** One node with an in-memory hash map and a WAL on disk. It answers `put`/`get`/`delete` correctly and durably for small data — a fine starting point. Now break it, one requirement at a time:
+- **v1:** one node, in-memory hash map + a WAL on disk — answers `put`/`get`/`delete` correctly and durably for small data.
+- **100TB doesn't fit on one machine** → partition the keyspace with **consistent hashing** so each node owns a slice, and adding a node moves only ~1/N (not `hash mod N`'s near-total reshuffle).
+- **A node dies → its data + availability vanish** → replicate each key to **N=3 nodes in different racks/AZs**, so one machine (or rack) can disappear and the key is still served.
+- **Membership for 150 nodes via one master is a bottleneck + SPOF** → nodes learn each other's health peer-to-peer via **gossip**; any node can coordinate, no special master.
+- **Replicas drift during failures** → **hinted handoff** for short outages + **Merkle-tree anti-entropy + read repair** for longer ones, so copies reconverge automatically.
 
-1. **100TB doesn't fit on one machine.** → Partition the keyspace with **consistent hashing** so each node owns a slice, and adding a node moves only ~1/N of the data (not the near-total reshuffle of `hash mod N`).
-2. **A node dies and its data + availability vanish.** → Replicate each key to **N=3 nodes in different racks/AZs**, so one machine (or one rack) can disappear and the key is still served.
-3. **Coordinating membership for 150 nodes through one master is a bottleneck and SPOF.** → Let nodes learn each other's health peer-to-peer via **gossip**; any node can coordinate a request, so there's no special master.
-4. **Replicas drift during failures.** → Add **hinted handoff** for short outages and **Merkle-tree anti-entropy + read repair** for longer ones, so copies reconverge automatically.
-
-That reasoning produces this architecture:
+That produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -113,21 +110,11 @@ flowchart LR
   N1 -. "Merkle tree sync" .-> N3
 ```
 
-Mapped to requirements: FR1 (put/get/delete) → coordinator + ring + LSM; FR2 (TTL) → TTL stored with the value, checked on read and purged in compaction; FR3 (per-request consistency) → coordinator quorum logic.
+Mapped to requirements: FR1 (put/get/delete) → coordinator + ring + LSM; FR2 (TTL) → stored with the value, checked on read, purged in compaction; FR3 (per-request consistency) → coordinator quorum logic.
 
-**Walk one request through it:**
-1. **Route.** The Client SDK hashes the key, finds the N=3 owner nodes on the ring, and sends the request to one of them, which acts as **coordinator** for that request. Any node can coordinate — that's what keeps availability at 99.99% with no router tier.
-2. **Write path.** The coordinator fans the write to all 3 replicas; each appends to its **WAL** (durability) then updates its memtable, and the coordinator returns success once **W replicas** ack. If a replica is down, the write still succeeds and a **hinted handoff** is parked for it, delivered when it returns.
-3. **Read path.** The coordinator asks **R replicas**, picks the newest version by vector clock / timestamp, returns it, and **read-repairs** any stale replica it saw. With R + W > N the read and write sets overlap, so a QUORUM read sees the latest write.
-4. **Membership (background).** Nodes gossip heartbeats to learn each other's health and the ring — no master to bottleneck or lose.
-5. **Anti-entropy (background).** Replicas reconcile long-lived drift via **Merkle-tree sync** (comparing only differing ranges), and TTL-expired keys are purged during compaction.
+**Flow:** the Client SDK hashes the key, finds the N=3 owner nodes on the ring, sends to one as **coordinator** (any node can coordinate → 99.99% availability, no router tier). On write, the coordinator fans to all 3 replicas; each appends to its **WAL** then updates its memtable, and returns success once **W replicas** ack — a down replica gets a **hinted handoff** parked for it, delivered on return. On read, the coordinator asks **R replicas**, picks the newest by vector clock/timestamp, returns it, and **read-repairs** any stale replica (R + W > N → read/write sets overlap, so QUORUM sees the latest write). In the background, nodes gossip heartbeats to learn health + ring, and replicas reconcile long-lived drift via **Merkle-tree sync** (only differing ranges); TTL-expired keys purge during compaction.
 
-**What lives where, and why:**
-- **Client SDK / coordinator** — hashes the key to owner nodes and drives the quorum. Making any node a coordinator (no dedicated router tier) removes a hop and a fleet to operate, and means no single box gates availability.
-- **Consistent hashing ring + vnodes** — maps keys to the ~150 nodes with ~256 tokens each. Plain `hash mod N` would reshuffle almost everything when a node joins; the ring moves only ~1/N, and vnodes spread a dead node's load across *all* survivors instead of dumping it on one neighbour.
-- **LSM tree per node (WAL + memtable + SSTables)** — turns 600K replica writes/sec into sequential appends it can actually sustain; reads stay fast via bloom filters ("definitely not here → skip the disk") and a row cache. A B-tree would suffer random writes and page splits under this write rate.
-- **Gossip** — decentralized membership/health for 150+ nodes. A ZooKeeper heartbeat path would become a bottleneck and a SPOF at this node count.
-- **Merkle-tree anti-entropy** — lets two replicas find exactly which key ranges differ without shipping terabytes, so self-healing is cheap enough to run routinely.
+**What lives where:** **Client SDK / coordinator** = hashes key to owner nodes, drives the quorum; any node coordinating removes a hop + a fleet and means no single box gates availability. **Consistent hashing ring + vnodes** = maps keys to ~150 nodes, ~256 tokens each; `hash mod N` would reshuffle almost everything on join, the ring moves only ~1/N, and vnodes spread a dead node's load across *all* survivors, not one neighbour. **LSM tree per node (WAL + memtable + SSTables)** = turns 600K replica writes/sec into sequential appends; reads stay fast via bloom filters ("definitely not here → skip disk") + row cache (a B-tree suffers random writes + page splits at this rate). **Gossip** = decentralized membership/health for 150+ nodes (a ZooKeeper heartbeat path becomes a bottleneck + SPOF here). **Merkle-tree anti-entropy** = finds exactly which key ranges differ without shipping terabytes, so self-healing is cheap enough to run routinely.
 
 ## Step 7: Main flow: quorum write and read
 
@@ -158,7 +145,7 @@ N=3, W=2, R=2 → **R + W > N** (2+2 > 3) → read and write sets share at least
 
 ## Step 8: Data model & DB choice
 
-Here we *are* the database, so the question is really the on-node storage engine. The access pattern is a write-heavy mix (600K replica writes/sec) of point reads/writes by key, with no range scans — which is what points straight at an LSM tree rather than a B-tree.
+Here we *are* the database, so the question is the on-node storage engine. The access pattern is a write-heavy mix (600K replica writes/sec) of point reads/writes by key, no range scans — which points straight at an LSM tree, not a B-tree.
 
 LSM-tree storage on every node:
 ```
@@ -168,9 +155,9 @@ SSTables (immutable, on disk)   → after flush, with bloom filter + index
 Compaction                      → merge old SSTables, remove tombstones
 ```
 
-A write hits the WAL (so a crash can't lose it) then the in-memory memtable, so the write path is a sequential append — no in-place page updates. When the memtable fills it flushes to an immutable SSTable. A read checks the memtable, then uses each SSTable's **bloom filter** to skip the ones that definitely don't hold the key, and only then touches disk.
+A write hits the WAL (crash-safe) then the memtable — a sequential append, no in-place page updates. A full memtable flushes to an immutable SSTable. A read checks the memtable, then uses each SSTable's **bloom filter** to skip the ones that definitely don't hold the key, touching disk only then.
 
-**Why LSM and not a B-tree, and why not a ready-made DB?** A B-tree does an in-place random write and risks page splits on every `put`; at 600K writes/sec the random I/O and write amplification would dominate, and we don't need the one thing a B-tree is good at here — ordered range scans — because the API is pure point access. The LSM trades a little read amplification (several SSTables per lookup, mitigated by bloom filters) and background compaction I/O for write throughput that scales. As for using an off-the-shelf DB: the whole exercise is the partitioning + quorum + self-healing layer *around* the storage engine, so the engine stays a per-node LSM (RocksDB-like) and the distributed behavior is what we build.
+**Why LSM not B-tree, and why not a ready-made DB?** A B-tree does an in-place random write + risks page splits on every `put`; at 600K writes/sec the random I/O and write amplification dominate, and we don't need its one strength — ordered range scans — since the API is pure point access. LSM trades a little read amplification (several SSTables/lookup, mitigated by bloom filters) + compaction I/O for write throughput that scales. Off-the-shelf DB: the whole exercise is the partitioning + quorum + self-healing layer *around* the engine, so the engine stays a per-node LSM (RocksDB-like) and we build the distributed behavior.
 
 ## Step 9: Deep dives (where the interviewer will push)
 

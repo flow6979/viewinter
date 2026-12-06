@@ -10,15 +10,15 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 # Design Distributed Job Scheduler (Cron at Scale)
 
-**In one line:** users register jobs — one-time, delayed, or recurring cron ("every day at 2 AM") — and the system runs each one on a worker at its due time, with retries on failure. The whole interview comes down to three promises: **a due job is never missed, a crashed worker's job is picked up and finished, and the same job is never run twice in a way the user can see.**
+**In one line:** users register jobs — one-time, delayed, or recurring cron ("every day at 2 AM") — and the system runs each at its due time on a worker, retrying on failure. Three promises: **a due job is never missed, a crashed worker's job is picked up and finished, and the same job never runs twice in a way the user sees.**
 
-**What the interviewer is really testing:** can you turn a naive "a cron box runs a loop" into a reliable, horizontally scalable system — finding due jobs cheaply, recovering from crashes with leases, surviving the midnight burst, and getting at-least-once delivery plus idempotency without a single point of failure.
+**What's being tested:** turning a naive "cron box runs a loop" into a reliable, horizontally scalable system — finding due jobs cheaply, crash recovery via leases, surviving the midnight burst, at-least-once + idempotency with no SPOF.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-"Job scheduler" can mean anything from a single `cron` box to Airflow, so spend the first few minutes pinning down scale and guarantees. Each answer below changes the architecture, so ask before you draw:
+"Job scheduler" spans a single `cron` box to Airflow — pin down scale and guarantees first. Each answer changes the architecture:
 
 | You ask | Typical answer | Impact on design |
 |---|---|---|
@@ -41,21 +41,19 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 **Out of scope:** job DAGs/dependencies, building/deploying job code, multi-region active-active.
 
-**Non-functional — in priority order.** This order drives every later trade-off, so state it deliberately:
-1. **Reliability above all.** A job that is due must not be silently dropped. That means the schedule lives in a durable store and we deliver at-least-once — we'd rather risk a rare duplicate run than a miss.
-2. **Timeliness.** A job should start within p99 < 2 sec of its due time; a payment retry that fires 10 minutes late is nearly as bad as not firing. This is what forces a cheap "find due jobs" path rather than a full-table scan.
-3. **HA — no SPOF.** 99.99%, and the system keeps running through scheduler and worker crashes. One dead scheduler must not freeze its jobs for long.
-4. **Scale with the burst.** 10M executions/day sounds small, but cron aligns on round times, so the real target is the ~10K/sec midnight spike, not the average.
+**Non-functional** (this order drives the deep dives):
+- **Reliability above all** — a due job is never silently dropped → durable schedule store + at-least-once (rare duplicate beats a miss).
+- **Timeliness** — p99 < 2 sec from due time; a payment retry 10 min late ≈ not firing → forces a cheap "find due" path, not a full scan.
+- **HA — no SPOF** — 99.99%, survives scheduler/worker crashes; one dead scheduler mustn't freeze its jobs for long.
+- **Scale with the burst** — 10M/day is small, but cron aligns on round times → design for the ~10K/sec midnight spike, not the average.
 
-**CAP choice:** for scheduling we pick **consistency** over availability. During a partition a scheduler may pause (its jobs run a little late), but two schedulers must never both claim the same bucket and double-fire — so leadership lives in a strongly consistent store, and lateness is the price we accept.
+**CAP:** pick **consistency** over availability — a scheduler may pause during a partition (jobs run late), but two schedulers must never claim the same bucket and double-fire. Leadership lives in a strongly consistent store; lateness is the price.
 
 ## Step 3: Estimation — only the numbers that change the design
 
-Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
-
-- **The average is a decoy; the burst is the real story.** 10M/day is only **~120/sec on average** — a single box could run that in a loop. But cron jobs cluster on round times (00:00, top of every hour), so the real load is a **~10K/sec spike at midnight**. That ~80× burst is what you design for: it rules out "one scheduler polling a loop" and forces sharding so the spike splits across machines.
-- **History grows, so storage is partitioned by day.** At ~1 KB per execution record, 10M/day is **~10 GB/day**; keep 30 days and that's **~300 GB**. That's fine for Postgres, but it means partitioning the executions table **by day** so old partitions can be dropped or archived cheaply instead of a slow `DELETE`.
-- **The naive "find due jobs" query is the bottleneck.** Running `WHERE run_at <= now()` across the full table every second re-scans everything. The fix is a **time-bucket index**: round `scheduled_at` to a bucket and only read the current bucket, turning a full scan into a tiny indexed read.
+- **The burst, not the average, drives it.** 10M/day ≈ **120/sec** (a single box handles it), but cron clusters on round times → **~10K/sec at midnight**. That ~80× burst rules out "one scheduler polling a loop" and forces sharding.
+- **History → day-partitioned storage.** ~1 KB/record × 10M/day ≈ **10 GB/day**, 30 days ≈ **300 GB** → partition executions **by day** so old partitions drop/archive cheaply, not a slow `DELETE`.
+- **The naive "find due" query is the bottleneck.** `WHERE run_at <= now()` every second re-scans the whole table → a **time-bucket index**: round `scheduled_at` to a bucket, read only the current bucket (tiny indexed read).
 
 > **Say:** "The average is nothing; the whole problem is the midnight burst plus the two reliability guarantees — no miss, and no double run when a worker crashes."
 
@@ -87,16 +85,15 @@ POST   /executions/{execId}/complete {status, output}  (worker)
 
 ## Step 6: High-level design
 
-The clearest way to design this live is to build the simplest thing that works, then let each requirement knock it over. That shows the interviewer you reach for complexity only when a real number demands it.
+Start with the simplest thing, then let each requirement break it:
 
-**v1 — the strawman.** A single Postgres `executions` table, and workers poll it directly with `SELECT ... WHERE scheduled_at <= now() FOR UPDATE SKIP LOCKED LIMIT 10`, run the job, and mark it done. `SKIP LOCKED` already gives you safe concurrency, and this genuinely works up to thousands of jobs/min — saying so is a plus, you don't over-engineer. Now break it, one requirement at a time:
+- **v1:** one Postgres `executions` table; workers poll `SELECT ... WHERE scheduled_at <= now() FOR UPDATE SKIP LOCKED LIMIT 10`, run, mark done. `SKIP LOCKED` gives safe concurrency — fine to thousands of jobs/min.
+- **~1000 workers polling one table melts it** (lock contention, wasted scans) → split roles: a small **Scheduler** decides *what's* due and queues it; a large **worker pool** just drains the queue.
+- **The midnight burst can't ride one scheduler** (10K/sec, crash freezes all) → **shard** by `hash(job_id)`, **one Scheduler leader per shard** — burst splits N ways, no shard depends on one process.
+- **A crashed worker must not lose its job** → run under a **lease** (queue's visibility timeout) + a **lease reaper**; an un-acked job becomes visible and another worker retries.
+- **At-least-once means a job can run twice** → stable **`exec_id`** as idempotency key + **conditional** updates with a fencing token, so a zombie's late result is rejected.
 
-1. **~1000 workers polling the same table melts it.** Every worker hammering `FOR UPDATE SKIP LOCKED` every second is lock contention and wasted scans. → Split the two jobs: a small **Scheduler** decides *what* is due and pushes it onto a queue; a large **worker pool** just drains the queue. Workers stop touching the hot "find due" query entirely.
-2. **The midnight burst can't ride one scheduler.** 10K/sec through a single scheduler, and its crash would freeze everything. → **Shard** the data by `hash(job_id)` and run **one Scheduler leader per shard**, so the burst splits N ways and no shard depends on one process.
-3. **A crashed worker must not lose its job.** If a worker dies mid-run, that execution can't just vanish. → Run jobs under a **lease** (the queue's per-message visibility timeout) plus a **lease reaper**, so an un-acked job becomes visible again and another worker retries it.
-4. **At-least-once means a job can run twice.** Retries and reaping mean the same execution may fire more than once. → Give each execution a stable **`exec_id`** as an idempotency key and update rows **conditionally** with a fencing token, so a zombie worker's late result is rejected and the user sees one effect.
-
-That reasoning produces this architecture:
+That produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -111,21 +108,11 @@ flowchart LR
   RP["Lease reaper"] --> DB
 ```
 
-Mapped to requirements: FR1/FR4 (manage + inspect jobs) → Job API + Postgres; FR2 (run at the due time) → Scheduler + SQS + Workers; FR3 (retries/DLQ) → backoff rows + DLQ.
+Mapped to requirements: FR1/FR4 (manage + inspect) → Job API + Postgres; FR2 (run on time) → Scheduler + SQS + Workers; FR3 (retries/DLQ) → backoff rows + DLQ.
 
-**Walk one request through it:**
-1. **Create (write).** Client → Job API → `INSERT` the job definition plus its first execution row into Postgres, routed to the `hash(job_id)` shard, status `SCHEDULED`. Postgres is the source of truth; nothing runs off anything else.
-2. **Schedule (background).** Each shard's Scheduler leader wakes every second, reads only the current time bucket, and flips due rows from `SCHEDULED` to `QUEUED` with a conditional `UPDATE`, pushing each onto the SQS ready queue. It is a *leader* so that two schedulers on the same shard can't both enqueue the same job.
-3. **Run (background).** A worker pops a message, conditionally updates the row to `RUNNING` and stamps a **fencing token**, runs the handler, then writes `SUCCEEDED`/`FAILED` back. The SQS visibility timeout *is* the lease — while the worker holds the message, no one else sees it.
-4. **Retry / fail.** On failure the row goes back to `SCHEDULED` with an exponential backoff `scheduled_at`; after `max_retries` it lands in the SQS DLQ with an owner alert.
-5. **Reaper.** If a worker crashes mid-run, its lease expires; the Lease reaper flips those stuck `RUNNING` rows back to `SCHEDULED` so another worker retries — and the fencing token keeps the dead worker's late write from corrupting state.
+**Flow:** Client → Job API `INSERT`s the definition + first execution row to the `hash(job_id)` shard, status `SCHEDULED` (Postgres = source of truth). Each shard's Scheduler leader wakes every second, reads only the current bucket, flips due rows `SCHEDULED`→`QUEUED` via conditional `UPDATE`, and pushes to SQS. A worker pops a message, conditionally sets `RUNNING` + stamps a fencing token, runs the handler, writes `SUCCEEDED`/`FAILED` (SQS visibility timeout *is* the lease). On failure → back to `SCHEDULED` with backoff; after `max_retries` → DLQ + owner alert. If a worker crashes mid-run, its lease expires and the reaper flips stuck `RUNNING` rows back — the fencing token blocks the dead worker's late write.
 
-**What lives where, and why:**
-- **Postgres, sharded by `hash(job_id)`** — the source of truth for jobs and executions (schedule, status, attempts, fencing token). We need conditional updates (`WHERE status='SCHEDULED'`) and a `UNIQUE(job_id, scheduled_at)` to make "exactly one run per due time" an invariant the DB enforces — exactly what a relational store is good at. At ~4 writes per execution × 10K/sec = ~40K writes/sec, a handful of shards carries it.
-- **Scheduler leader per shard** — a tiny process that turns "what is due" into queue messages every second. Leadership is a **DB lease row** (`UPDATE shard_leases SET owner=me, expires=now()+10s WHERE expires < now()`); since Postgres is already strongly consistent, we get leader election for free and skip running a separate etcd/ZooKeeper cluster.
-- **SQS ready queue (not Kafka)** — this is task *distribution*, not an event log. SQS gives per-message ack, a visibility timeout we reuse as the lease, and built-in retry/DLQ. Kafka's per-partition ordering and replay buy us nothing here and its lack of per-message ack would hurt.
-- **Lease reaper** — the safety net that converts "worker died silently" into "job retried", by sweeping expired leases.
-- **DLQ** — poison jobs (fail every attempt) parked for alerting and manual replay, so one bad job never blocks the lane.
+**What lives where:** **Postgres (sharded by `hash(job_id)`)** = source of truth; needs conditional updates (`WHERE status='SCHEDULED'`) + `UNIQUE(job_id, scheduled_at)` to make "one run per due time" a DB-enforced invariant; ~4 writes/exec × 10K/sec = ~40K writes/sec, a handful of shards. **Scheduler leader per shard** = turns "what's due" into queue messages; leadership is a **DB lease row** (`UPDATE shard_leases SET owner=me, expires=now()+10s WHERE expires < now()`) — free leader election, no separate etcd/ZK. **SQS ready queue (not Kafka)** = task distribution: per-message ack, visibility timeout reused as lease, built-in retry/DLQ (Kafka's ordering/replay buy nothing, no per-message ack hurts). **Lease reaper** = sweeps expired leases, turns "worker died silently" into "job retried". **DLQ** = poison jobs parked for alert + manual replay.
 
 ## Step 7: Main flow: from due job to completion
 
@@ -150,7 +137,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
-Don't start from "which database do I like". The access patterns here are: write a job once, create an execution row per run, and — the hot one — every second read exactly the rows that are due *now*. That last pattern is what shapes the schema.
+Access patterns: write a job once, create an execution row per run, and — the hot one — every second read exactly the rows due *now*. That last one shapes the schema.
 
 | Data | Access pattern | Store | Why this store |
 |---|---|---|---|
@@ -165,9 +152,9 @@ executions(exec_id PK, job_id, time_bucket, scheduled_at, status, attempt,
 INDEX (shard_id, time_bucket, status)
 ```
 
-Two fields carry the design. `time_bucket` is `scheduled_at` rounded to the second/minute, so the scheduler's per-second query is an indexed read of one bucket instead of a full-table scan. And `UNIQUE(job_id, scheduled_at)` makes "the same cron run can never be created twice" an invariant the database enforces — so even if two schedulers briefly overlap during a failover, the second insert simply fails instead of double-firing.
+Two fields carry the design. `time_bucket` (= `scheduled_at` rounded to sec/min) makes the per-second query an indexed one-bucket read, not a full scan. `UNIQUE(job_id, scheduled_at)` makes "the same cron run can't be created twice" a DB-enforced invariant — if two schedulers briefly overlap on failover, the second insert just fails.
 
-**Why not Cassandra, or a pure queue?** Cassandra gives linear write scaling, but here we lean on exactly the things it's weak at: conditional updates (the status/fencing transitions) and a uniqueness constraint. Its lightweight transactions (LWT) that would emulate these are slow, and we're only at ~40K writes/sec — well within sharded Postgres. Cassandra's `(shard_id, time_bucket)` layout only earns its place at hundreds of thousands of writes/sec (Airbnb/Uber scale). A pure queue can't answer "show me this job's history" or hold the schedule durably, so the DB stays the source of truth and the queue is only the hand-off.
+**Why not Cassandra or a pure queue?** We lean on exactly Cassandra's weak spots — conditional updates (status/fencing) and a uniqueness constraint; its LWTs are slow, and ~40K writes/sec fits sharded Postgres fine. Cassandra's `(shard_id, time_bucket)` layout only earns its place at hundreds of thousands of writes/sec (Airbnb/Uber scale). A pure queue can't answer "show this job's history" or hold the schedule durably — so the DB stays truth, the queue is just the hand-off.
 
 ## Step 9: Deep dives (where the interviewer will push)
 

@@ -41,24 +41,24 @@ askedAt: [Meta, Amazon, Microsoft, Google, Uber, Swiggy]
 
 **Out of scope:** voice/video calls, status/stories, payments, E2E key exchange detail.
 
-**Non-functional — priority order me.** Order jaanbujhke hai, kyunki ye decide karta hai hum kya chhodne ko taiyaar hain:
-1. **Durability.** Jaise hi sender ko "sent" tick dikhe, wo message kabhi na khoye — dropped message wo ekmaatra failure hai jise users kabhi maaf nahi karenge. Isiliye hum tick se *pehle* DB me persist karte hain, aur delivery ek durable store ke upar best-effort hai.
-2. **Ordering.** Messages *ek chat ke andar* sahi hon (global nahi) — log conversation upar se neeche padhte hain, to per-chat sequence number kaafi hai, aur global ordering ki cost bach jaati.
-3. **Latency.** Online-to-online p99 < 200 ms, kyunki chat instant lagna chahiye — yahi persistent WebSocket connections aur direct server-to-server routing ko justify karta, polling nahi.
-4. **Availability.** 99.99% — partial failure me bhi app connect aur send kare.
-5. **Scale.** 500M DAU, ~200M concurrent connections, 600K msgs/sec (peak 1.5M) — connection count stateful connection servers + routing layer force karta, aur message rate sharded write store force karta.
+**Non-functional — priority order me** (decide karta hum kya chhodte hain):
+1. **Durability** — jaise hi sender ko "sent" tick dikhe, message kabhi na khoye → tick se *pehle* DB me persist; delivery uske upar best-effort.
+2. **Ordering** — *ek chat ke andar* sahi, global nahi → per-chat seq number kaafi, global-ordering cost bachti.
+3. **Latency** — online-to-online p99 < 200 ms → persistent WebSockets + direct server-to-server routing, polling nahi.
+4. **Availability** — 99.99%, partial failure me bhi connect + send.
+5. **Scale** — 500M DAU, ~200M concurrent conns, 600K msgs/sec (peak 1.5M) → connection count stateful conn servers + routing layer force karta; message rate sharded write store force karta.
 
-**CAP choice:** message write pe *per-chat* consistency lete — sent tick quorum write ke baad hi fire hota, to durability aur ordering bani rehti. Presence, last seen, aur receipts AP hain: thodi stale "last seen" chalegi, to wo saste, available path pe jaate.
+**CAP:** message write pe *per-chat* consistency — sent tick quorum write ke baad hi (durability + ordering bani rehti). Presence/last-seen/receipts AP (stale "last seen" chalegi) → saste, available path.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Do numbers is design pe haavi hain — message write rate aur connection count — aur ye alag components ki taraf kheenchte hain.
+Do numbers haavi hain — message write rate aur connection count:
 
-- **Write rate write-optimised store force karta hai.** 50B messages/day ≈ **600K/sec**, Diwali/New-Year midnight pe peak ~1.5M. Ek relational primary 600K durable writes/sec bina painful sharding ke nahi le sakta, isliye message store write-optimised aur horizontally scalable hona chahiye — Cassandra.
-- **Connection count routing layer force karta hai.** ~200M users ek saath online, aur ek server ~100K–500K WebSockets rakhta, to **~1,000 connection servers** chahiye. Jaise hi ek se zyada hue, sender ka server aur receiver ka server alag — yahi poori wajah hai ki session registry (kaun kis server pe) exist karta.
-- **Message storage horizontal scale force karta hai.** 50B × ~200 bytes ≈ **~10 TB/day** text (media chhod ke). Ye akela ek node ko bahar karta aur sharded store confirm karta.
-- **Media alag path force karta hai.** 5% messages media leke chalte × ~200 KB ≈ **~500 TB/day**. Ise chat servers se bhejna unhe choke karega, isliye media S3 + CDN pe jaata aur message me sirf URL.
-- **Async kaam queue force karta hai.** Offline pushes + group fan-out lagbhag har doosre message pe fire hote → **~300K events/sec**, peak ~750K — itna, aur chat-wise ordered itna, ki chat_id pe partitioned Kafka justify ho.
+- **600K writes/sec** (50B/day, peak ~1.5M) → relational primary bina painful sharding ke nahi le sakta → write-optimised, horizontally scalable store = Cassandra.
+- **~200M concurrent conns**, ~100K–500K WebSockets/server → **~1,000 connection servers** → sender aur receiver ka server alag → session registry chahiye (kaun kis server pe).
+- **~10 TB/day** text (50B × ~200 B, media chhod ke) → ek node bahar → sharded store.
+- **~500 TB/day media** (5% × ~200 KB) → chat servers choke karega → S3 + CDN, message me sirf URL.
+- **~300K events/sec** (peak ~750K) offline push + group fan-out → chat_id pe partitioned Kafka (per-chat ordered).
 
 > **Bolo:** "Do numbers isko chalate: 600K msgs/sec + 10 TB/day → store ke liye Cassandra, aur 200M concurrent connections → ~1,000 stateful connection servers + un ke beech route karne ko session registry."
 
@@ -105,16 +105,16 @@ POST /media/upload-url   {contentType, size}            → {uploadUrl, mediaUrl
 
 ## Step 6: High-level design — chhote se shuru karo, phir numbers use todein
 
-Single-server strawman banao, phir Step 3 ke scale numbers har piece ko force karein.
+Single-server strawman banao, phir Step 3 ke numbers har piece ko force karein:
 
-**v1 — strawman.** Ek server jo har WebSocket rakhta, ek in-memory `user → connection` map, aur history ke liye Postgres. Alice bhejti → server apne map me Bob dhoondhta → deliver karta → Postgres me likhta. Ye sach me chaaron functional requirements pure karta, aur chhote scale pe yahi sahi design. Ab ise todo:
+**v1 — strawman.** Ek server jo har WebSocket rakhta, ek in-memory `user → connection` map, history ke liye Postgres. Alice bhejti → server map me Bob dhoondhta → deliver → Postgres me likhta. Chaaron functional reqs pure; chhote scale pe sahi. Ab todo:
 
-1. **200M connections ko ~1,000 servers chahiye, aur in-memory map kaam karna band kar deta.** Alice server 1 pe, Bob server 7 pe — server 1 ka local map Bob ko nahi dhoondh sakta. → **Session registry (Redis): `user_id → server_id` + presence** daalo, taaki koi bhi server dekh sake user kis server pe hai aur seedha us tak route kare.
-2. **600K durable writes/sec Postgres ko todte hain.** Ek relational primary us rate pe messages persist nahi kar sakta. → Message store **Cassandra, chat_id pe partitioned aur seq_no pe clustered** me daalo, taaki history ek sequential read ho aur writes horizontally scale karein.
-3. **Offline delivery + group fan-out synchronous nahi ho sakte.** Sender offline users ya 1,000 group members ko push karte waqt wait nahi kar sakta. → Message Service aur fan-out/push workers ke beech **chat_id pe partitioned Kafka topic** daalo — async, per-chat ordered, push outage ke baad replayable.
-4. **500 TB/day media chat servers ko choke karega.** → Media seedha **S3 + CDN** pe pre-signed URL se; message me sirf `mediaUrl`.
+1. **200M conns ko ~1,000 servers chahiye** → in-memory map fail (Alice server 1 pe, Bob server 7 pe) → **session registry (Redis): `user_id → server_id` + presence** → koi bhi server seedha sahi tak route kare.
+2. **600K durable writes/sec** Postgres todte hain → **Cassandra, chat_id pe partitioned, seq_no pe clustered** → history ek sequential read, writes horizontally scale.
+3. **Offline delivery + group fan-out sync nahi ho sakte** (sender 1,000 pushes ka wait nahi kar sakta) → Message Service aur fan-out/push workers ke beech **chat_id pe partitioned Kafka** — async, per-chat ordered, replayable.
+4. **500 TB/day media** chat servers ko choke karega → **S3 + CDN** pre-signed URL se; message me sirf `mediaUrl`.
 
-Ek aur split isi se nikalta hai: connection servers **stateful** hain (ek deploy 200M sockets gira deta), isliye asli logic ek **stateless Message Service** me rehta jo bina reconnect storm deploy ho sake.
+Ek aur split: connection servers **stateful** hain (ek deploy 200M sockets gira deta) → asli logic ek **stateless Message Service** me jo bina reconnect storm deploy ho.
 
 ```mermaid
 flowchart LR
@@ -133,20 +133,11 @@ flowchart LR
   C1 --> S3[("S3 + CDN media")]
 ```
 
-Defend karne layak structural choice: **durability DB se aati hai, delivery uske upar best-effort hai.** Pehle persist, phir tick, phir route — to routing fail ho tab bhi kuch nahi khota aur client re-sync kar leta.
+Defend karne layak structural choice: **durability DB se, delivery uske upar best-effort.** Pehle persist, phir tick, phir route — routing fail ho tab bhi kuch nahi khota, client re-sync kar leta.
 
-**Ek message ko diagram me chalao:**
-1. **Send + persist.** Sender → L4 LB → uska Connection Server → Message Service. Message Service Redis seq counter se chat ka agla `seq_no` leta, phir clientMsgId pe `IF NOT EXISTS` ke saath Cassandra me insert — *yahi* durability point hai. Write commit hone ke baad hi sender ko **sent tick**. (Seq Redis `INCR` se, Cassandra LWT se nahi, kyunki LWT ~4 Paxos round trips hai aur humein 600K/sec chahiye.)
-2. **Deliver (online).** Message Service Session Registry me receiver dhoondhta, uska Connection Server leta, aur message seedha wahan route karta → receiver device. Device ka ack delivered/read receipt banke wapas sender tak.
-3. **Deliver (offline).** Receiver registry me na ho to message Cassandra me pehle se safe, isliye Message Service Kafka pe event daalta → Push worker FCM/APNs bhejta. Online aane pe client `afterSeq` se apne last seq ke baad sab pull kar leta — registry miss ki koi cost nahi kyunki durability pehle ho chuki.
-4. **Group.** Message Service ek copy store karta aur ek Kafka event emit karta (per-chat order ke liye chat_id pe partitioned); Group fan-out worker online members ko push aur offline ko notify karta.
+**Flow:** Send → Message Service Redis counter se chat ka agla `seq_no` leta, clientMsgId pe `IF NOT EXISTS` ke saath Cassandra me insert — *durability point* — aur tabhi **sent tick** (seq Redis `INCR` se, Cassandra LWT nahi jo ~4 Paxos trips vs 600K/sec need). Online deliver → registry me receiver dhoondho, seedha uske Connection Server ko route → device; uska ack delivered/read receipt banke wapas. Offline → message Cassandra me pehle se safe, to Kafka event → Push worker → FCM/APNs; reconnect pe client `afterSeq` se last seq ke baad sab pull karta. Group → ek copy store, ek Kafka event emit (order ke liye chat_id pe partitioned); fan-out worker online ko push, offline ko notify.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Cassandra** — messages + receipts ka source of truth, `chat_id` pe partition, `seq_no` pe clustered. Isliye chuna kyunki "chat ke latest N" ek sequential partition read ban jaata, aur ye 600K writes/sec jhelta jahan Postgres me manual sharding karni padti.
-- **Redis seq counter** — per-chat monotonic `seq_no` `INCR` se, ordering aur gap detection ke liye. Redis me kyunki ye 600K increments/sec hai aur fast hona chahiye; DB ka consistent counter (LWT) bahut slow hai.
-- **Session Registry (Redis)** — `user_id → server_id` + presence, TTL 30–60s heartbeat se refresh, ~200M keys. Sirf isliye exist karta ki Message Service sahi connection server tak route kar sake; presence usi key pe chalta, to alag Presence Service nahi chahiye.
-- **Kafka (by chat_id)** — group fan-out + push events ka buffer, per-chat order rakhta aur push outage ke baad replay deta. Chat_id pe partitioned taaki chat ke andar ordering bani rahe.
-- **S3 + CDN** — media bytes; message me sirf `mediaUrl`, 500 TB/day chat servers se door.
+**Kya kahan rehta hai:** **Cassandra** = messages + receipts source of truth, partition `chat_id`, cluster `seq_no` — "chat ke latest N" ek sequential read, 600K writes/sec jhelta (Postgres = manual sharding); **Redis seq counter** = per-chat monotonic `seq_no` `INCR` se, ordering + gap detection — 600K/sec, DB LWT bahut slow; **Session Registry (Redis)** = `user_id → server_id` + presence, TTL 30–60s heartbeat-refreshed, ~200M keys — routing + presence ek key pe, alag Presence Service nahi; **Kafka (by chat_id)** = group fan-out + push buffer, per-chat order + replay; **S3 + CDN** = media bytes, message me sirf `mediaUrl`, 500 TB/day chat servers se door.
 
 ## Step 7: Main flow: 1:1 message bhejna
 
@@ -179,7 +170,7 @@ Bob offline (registry me nahi) → message DB me already safe; Kafka event → P
 
 ## Step 8: Data model & DB choice — store access pattern se chuno
 
-Access patterns likho, aur durable store vs ephemeral state ka split saaf dikhne lagta:
+Access patterns likho; durable store vs ephemeral state ka split saaf dikhta:
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -206,9 +197,9 @@ Redis: seq:{chat_id}     → INCR counter
 Redis: presence:{user_id} → last_seen  TTL 30s
 ```
 
-Cassandra ka layout poori tarah read pattern se chalta hai: `chat_id` pe partition (month se bucketed taaki koi partition unbounded na badhe) aur `seq_no DESC` pe clustering matlab "is chat ke latest N messages do" ek single sequential read hai bina joins — aur `user_chats` isliye alag table hai kyunki chat-list query ("meri conversations, newest activity first") ka partition key messages se alag hai.
+Cassandra layout read pattern se chalta: `chat_id` pe partition (month se bucketed taaki koi partition unbounded na badhe), `seq_no DESC` pe clustering → "is chat ke latest N" ek sequential read, bina joins. `user_chats` alag table kyunki chat-list query ("meri conversations, newest first") ka partition key alag hai.
 
-**Sab kuch ek DB me kyun nahi?** Kyunki durable history aur ephemeral routing state ki needs ulti hain. Messages durable, time-ordered, aur 600K baar/sec likhe jaane chahiye — Cassandra ka log-structured, partition-clustered design bilkul isi ke liye bana. Session, presence, aur seq counter iska ulta hain: chhote, hot, lagataar overwrite hote, aur TTL ke baad bekaar — inhe Cassandra me daalna us data pe durability waste karega jise hum *expire karna chahte hain*, aur messages Redis me daalna wahi ek cheez khone ka risk jise humne kabhi na khone ka waada kiya. To messages durable store me, aur tezi se badalti coordination state Redis me.
+**Ek DB me kyun nahi?** Durable history aur ephemeral routing state ki needs ulti. Messages = durable, time-ordered, 600K writes/sec — Cassandra ka log-structured, partition-clustered design fit. Session/presence/seq counter = chhote, hot, lagataar overwrite, TTL ke baad bekaar — Cassandra me daalna us data pe durability waste jise *expire karna chahte*, aur messages Redis me daalna wahi ek cheez khone ka risk jise kabhi na khone ka waada kiya. To messages → durable store, tezi se badalti coordination state → Redis.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

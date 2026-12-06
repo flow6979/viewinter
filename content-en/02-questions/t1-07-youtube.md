@@ -10,15 +10,15 @@ askedAt: [Google, Netflix, Amazon, Meta, Microsoft, Hotstar]
 
 # Design YouTube / Netflix
 
-**In one line:** a creator uploads a large video, the system turns it into several resolutions, and millions of viewers watch it worldwide without buffering. The whole problem is dominated by two physical realities, not by QPS: **ingesting and transcoding petabytes of video, and then delivering tens of terabits per second to viewers.**
+**In one line:** a creator uploads a large video, the system turns it into several resolutions, and millions watch worldwide without buffering. Dominated by two physical realities, not QPS: **ingesting/transcoding petabytes, and delivering tens of Tbps to viewers.**
 
-**What the interviewer is really testing:** can you recognise that this is a *bytes-and-bandwidth* problem, not a request-rate problem — so the design centres on blob storage and a CDN, with app servers reduced to handing out URLs and metadata. Then: an async transcoding pipeline that turns one upload into many renditions, adaptive streaming so playback survives a bad network, and read-heavy caching for the viral hot row.
+**What's being tested:** recognising this is a *bytes-and-bandwidth* problem, not a request-rate one — so the design centres on blob storage + a CDN, with app servers reduced to handing out URLs and metadata. Then: an async transcoding pipeline turning one upload into many renditions, adaptive streaming so playback survives a bad network, and read-heavy caching for the viral hot row.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-"Design YouTube" could mean search, recommendations, comments, monetization. Pin it to the two flows that carry the weight — upload/processing and watch — and drop the rest. Each answer below flips a decision, so ask before you draw:
+"Design YouTube" could mean search, recs, comments, monetization — pin it to the two flows that carry the weight (upload/processing and watch). Each answer flips a decision:
 
 | You ask | Typical answer | Why it changes the design |
 |---|---|---|
@@ -41,22 +41,22 @@ askedAt: [Google, Netflix, Amazon, Meta, Microsoft, Hotstar]
 
 **Out of scope:** search, comments, recommendations, live streaming, monetization.
 
-**Non-functional — in priority order.** The order reflects what viewers and creators actually feel when it breaks:
-1. **Durability, above all.** A creator's upload can never be lost — losing someone's only copy of a video is unforgivable, so originals live in S3 at 11 nines. This outranks everything because it's the one thing we can't apologise our way out of.
-2. **Playback latency.** Start p95 < 2 sec and rebuffering under 1% of watch time, because a video that spins or stutters is the fastest way to lose a viewer. This is what forces the CDN + adaptive bitrate design.
-3. **Availability of the watch path (99.99%).** Watching must stay up even if uploading or transcoding is degraded — a new video being a few minutes late is fine, but existing videos failing to play is not.
-4. **Scale.** 1B views/day, 500 hours uploaded/min, read:write over 100:1, global. The read side dwarfs the write side, which is why caching and the CDN carry the system.
+**Non-functional — in priority order:**
+1. **Durability, above all** — a creator's upload can never be lost; originals live in S3 at 11 nines. The one thing we can't apologise our way out of.
+2. **Playback latency** — start p95 < 2s, rebuffering < 1% of watch time; a spinning video is the fastest way to lose a viewer. Forces CDN + adaptive bitrate.
+3. **Watch-path availability (99.99%)** — watching stays up even if upload/transcode is degraded; a new video a few minutes late is fine, existing videos failing to play is not.
+4. **Scale** — 1B views/day, 500 hours uploaded/min, read:write over 100:1, global. The read side dwarfs the write side, so caching + CDN carry the system.
 
-**CAP stance:** the watch path is **AP** — a brand-new video or a slightly stale view count is acceptable, so we never block a watch for consistency. Strong consistency is reserved for the small, correctness-critical bits: a video's `READY` status and its upload record, which are a single SQL row each.
+**CAP stance:** watch path is **AP** — a brand-new video or slightly stale count is OK, never block a watch for consistency. Strong consistency only for the small correctness-critical bits: a video's `READY` status and upload record (one SQL row each).
 
 ## Step 3: Estimation (only what changes the design)
 
-Compute each number only until it forces a decision, then stop.
+Each number only until it forces a decision:
 
-- **Ingest is petabytes, so originals must go to cheap blob storage.** 500 hours/min at 1–2 GB/hour is **~1 PB of raw video per day**, and transcoding into 5–6 resolutions roughly triples it. No database holds that — it mandates **S3** for bytes, with old raw masters aged out to cold storage. This is also why we never store video in the DB.
-- **Egress is tens of terabits, so delivery is a CDN or nothing.** 1B views/day is ~12K starts/sec, but the number that matters is concurrency: ~3.5M concurrent viewers × 5 Mbps is **~15+ Tbps of egress**. There is no origin fleet on earth that serves that — it can *only* come from a **CDN** caching segments at the edge. This single number is why the CDN sits at the centre of the design.
-- **Transcoding is the compute firehose.** 500 hours/min split into 10-sec chunks across ~6 resolutions is roughly **~18K transcode tasks/sec**. That's far too much for inline processing, so it becomes a **task queue (SQS) plus an autoscaling worker fleet** with retries and a DLQ.
-- **Metadata QPS is modest, but one row goes viral.** ~12K QPS of metadata reads is manageable, except a single viral video concentrates reads on **one hot row** — which is a caching problem (Redis), not a sharding one.
+- **Ingest ~1 PB/day** (500 hours/min × 1–2 GB/hour), tripled by 5–6 renditions. No DB holds that → **S3** for bytes, old raw masters aged to cold storage. Also why video never goes in the DB.
+- **Egress ~15+ Tbps.** 1B views/day ≈ 12K starts/sec, but concurrency is the number: ~3.5M concurrent × 5 Mbps. No origin fleet serves that — only a **CDN** caching segments at the edge. This is why the CDN sits at the centre.
+- **Transcoding ~18K tasks/sec** (500 hours/min × ~6 resolutions in 10-sec chunks). Too much for inline → a **task queue (SQS) + autoscaling worker fleet** with retries and a DLQ.
+- **Metadata QPS modest (~12K), but one row goes viral** → a caching problem (Redis), not sharding.
 
 > **Say:** "The bottleneck here is bandwidth and storage, not QPS — delivery is ~15 Tbps and ingest is ~1 PB/day. So blob storage and a CDN sit at the centre, and the app servers only ever return metadata and URLs."
 
@@ -93,16 +93,14 @@ POST /videos/{id}/view      {watchedSec}                 → 202 Accepted
 
 ## Step 6: High-level design
 
-Build the simplest thing first, then let each number from Step 3 knock it over. That proves you add the CDN and the worker fleet because the physics demand it, not by habit.
+Start with the simplest thing, then let each Step 3 number knock it over:
 
-**v1 — the strawman.** An API server in front of SQL and S3, with one ffmpeg worker, and viewers reading files straight from S3. This genuinely works for a handful of creators and a small audience — a fine starting point. Now break it, one requirement at a time:
+**v1 — strawman.** An API server over SQL and S3, one ffmpeg worker, viewers reading files straight from S3. Works for a handful of creators — a fine start. Now break it:
 
-1. **~15 Tbps of egress melts any origin.** Serving millions of concurrent streams straight from S3 (or app servers) is physically impossible and ruinously expensive. → Put a **CDN** in front: segments are cached at edges near the viewer, and the origin (S3) is hit only on a cache miss. This single change is what makes global playback possible at all.
-2. **One ffmpeg worker can't do 18K tasks/sec.** Transcoding inline would make uploads time out and couldn't keep up with 500 hours/min. → Make transcoding **asynchronous**: on upload complete, enqueue chunk-level tasks into **SQS**, drained by an **autoscaling worker fleet**, coordinated by an **orchestrator** that tracks the per-video DAG. SQS gives per-task retry, visibility timeout, and a DLQ out of the box — and since we never need to replay the stream, it's a better fit than Kafka here.
-3. **A 10 GB upload can't go through the app server.** Pushing 10 GB through a service wastes its bandwidth and memory and dies on a flaky network. → The **Upload Service only hands out pre-signed multipart URLs**; the bytes go **directly from the client to the S3 raw bucket**, resumable part by part.
-4. **A viral video concentrates reads on one row.** Millions of viewers hitting the same metadata row would hammer the DB, and adding replicas doesn't save a single hot key. → Put **Redis** in front for hot metadata and for view counters (`INCR`), absorbing the viral row and cutting DB writes by orders of magnitude.
-
-That reasoning produces this architecture:
+1. **~15 Tbps of egress melts any origin** — serving millions of concurrent streams from S3 is physically impossible → a **CDN** in front: segments cached at edges near the viewer, origin (S3) hit only on a miss. This makes global playback possible at all.
+2. **One ffmpeg worker can't do 18K tasks/sec** → make transcoding **async**: on upload complete, enqueue chunk tasks into **SQS**, drained by an **autoscaling worker fleet**, coordinated by an **orchestrator** tracking the per-video DAG. SQS gives per-task retry, visibility timeout, and a DLQ out of the box; no replay needed, so not Kafka.
+3. **A 10 GB upload can't go through the app server** (burns bandwidth/memory, dies on flaky networks) → the **Upload Service only hands out pre-signed multipart URLs**; bytes go **client → S3 raw bucket**, resumable part by part.
+4. **A viral video concentrates reads on one row** — replicas don't save a single hot key → **Redis** in front for hot metadata and view counters (`INCR`), cutting DB writes by orders of magnitude.
 
 ```mermaid
 flowchart LR
@@ -123,19 +121,9 @@ flowchart LR
   CDN --> OUT
 ```
 
-**Walk one video through it:**
-1. **Upload.** The creator asks the Upload Service (via the gateway) for pre-signed multipart URLs; the service writes a row in the Metadata DB with status `UPLOADING`. The actual bytes go **straight to the S3 raw bucket**, never through the service, part by part so a dropped connection resumes instead of restarting.
-2. **Transcode (async).** On upload complete, the Upload Service tells the Transcode Orchestrator, which enqueues chunk tasks into SQS. Transcode Workers pull tasks, read the raw video, write HLS renditions to the S3 processed bucket, and flip the status to `READY` in the Metadata DB — at which point the video becomes watchable.
-3. **Watch read.** A viewer hits the Video Service, which checks Redis first (a hit serves immediately), and on a miss loads the row from the Metadata DB and populates the cache. The view-count `INCR` also lands in Redis, off the DB.
-4. **Playback.** The client pulls segments from the CDN; on an edge miss the CDN origin-pulls from the S3 processed bucket and caches them, so the next viewer in that region is served from the edge.
+**Flow:** Upload → creator asks the Upload Service for pre-signed multipart URLs; it writes a Metadata DB row at `UPLOADING`; bytes go **straight to the S3 raw bucket**, never through the service, part by part (dropped connection resumes). Transcode (async) → on complete, the Upload Service tells the Orchestrator, which enqueues chunk tasks into SQS; workers read raw, write HLS renditions to the S3 processed bucket, flip status to `READY`. Watch read → viewer hits the Video Service, which checks Redis (hit serves immediately), on miss loads the DB row and populates the cache; view-count `INCR` lands in Redis, off the DB. Playback → client pulls segments from the CDN; on an edge miss the CDN origin-pulls from S3 and caches, so the next regional viewer is served from the edge.
 
-**What lives where, and why:**
-- **S3 raw bucket** — the original upload bytes, the durable input to transcoding; 11 nines means the master is never lost.
-- **S3 processed bucket** — the HLS segments and renditions, and the CDN's origin. Static files cache perfectly at the edge.
-- **Metadata DB** — the source of truth for video rows and status (`UPLOADING`/`READY`); small, relational, and the one place that needs consistency.
-- **SQS task queue** — buffers the ~18K transcode tasks/sec and gives per-task retry, visibility timeout, and a DLQ; no replay needed, so not Kafka.
-- **Redis** — hot metadata rows plus per-video `INCR` counters (~100K ops/sec per node), absorbing the viral hot key that replicas alone can't.
-- **CDN** — the ~15 Tbps egress layer; edges near the viewer are the only thing that makes the delivery number achievable.
+**What lives where:** **S3 raw bucket** = original upload bytes, durable transcode input (11 nines). **S3 processed bucket** = HLS segments/renditions + CDN origin; static files cache perfectly at the edge. **Metadata DB** = source of truth for video rows + status; small, relational, the one place needing consistency. **SQS** = buffers ~18K transcode tasks/sec with per-task retry, visibility timeout, DLQ; no replay, so not Kafka. **Redis** = hot metadata rows + per-video `INCR` counters, absorbing the viral hot key replicas can't. **CDN** = the ~15 Tbps egress layer; edges near the viewer make the delivery number achievable.
 
 ## Step 7: Main flow: upload and processing
 
@@ -165,7 +153,7 @@ Watch: `GET /videos/{id}` → manifest URL → all segments from the CDN.
 
 ## Step 8: Data model & DB choice
 
-List the access pattern for each kind of data, and the right store falls out of it:
+List the access pattern per data kind; the store falls out:
 
 | Data | Access pattern | Store | Why this store |
 |---|---|---|---|
@@ -186,19 +174,19 @@ view_counts(video_id PK, count, updated_at)
 
 View counts live in **Redis** (`INCR views:{videoId}`) and a job flushes them into `view_counts` every ~30 sec.
 
-**Why not one database for everything?** The three data types have nothing in common. Video bytes are petabytes of immutable blobs read over a CDN — S3 is the only economical home, and putting them in a DB would bloat it and wreck backups. Metadata is small and relational with real consistency needs (a video must flip to `READY` exactly once, renditions belong to a video) — that's SQL's sweet spot, and at YouTube scale you shard it with Vitess rather than switch to NoSQL and lose the relations. View counts are a high-rate, approximate counter where a per-view DB write would create a hot row — so they live in Redis and only periodically settle into SQL. Each store matches the shape of its data; one store would be wrong for two of the three.
+**Why not one DB for everything?** The three types have nothing in common. Video bytes = petabytes of immutable blobs read via CDN — S3 is the only economical home; in a DB they'd bloat it and wreck backups. Metadata = small, relational, real consistency needs (a video flips to `READY` exactly once, renditions belong to a video) — SQL's sweet spot, sharded with Vitess at scale rather than switching to NoSQL and losing relations. View counts = a high-rate approximate counter where a per-view DB write makes a hot row — Redis, periodically settled to SQL. Each store matches its data; one store would be wrong for two of three.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
 ### 9.1 Big upload: pre-signed URL, multipart, resumable
-**Requirement it serves:** durability plus a 10 GB upload that survives a flaky network without starting over.
+**Requirement:** durability + a 10 GB upload that survives a flaky network without restarting.
 
-The problem is that a single 10 GB PUT is fragile — one dropped connection and the whole upload is wasted — and routing those bytes through an app server burns its bandwidth and memory. The approach is to split the file into **5–10 MB parts**, give each a pre-signed URL, and upload them in **parallel straight to S3**; if one part fails, only that part is retried. **Resuming** is just as cheap: the client calls `GET /uploads/{id}`, the server returns S3's `ListParts`, and the client sends only what's missing. Each pre-signed URL has a 15–60 min TTL and allows a PUT on exactly one key, and a lifecycle rule aborts unfinished uploads after 7 days so abandoned parts don't pile up.
+A single 10 GB PUT is fragile and routing bytes through an app server burns bandwidth/memory. Split into **5–10 MB parts**, give each a pre-signed URL, upload in **parallel straight to S3**; only a failed part is retried. **Resume** is cheap: `GET /uploads/{id}` returns S3's `ListParts`, the client sends only what's missing. Each URL has a 15–60 min TTL on exactly one key, and a lifecycle rule aborts unfinished uploads after 7 days.
 
-*Trade-off:* the client is more complex (it tracks parts, ETags, and resume state), in exchange for zero bandwidth on our servers and uploads that shrug off network drops.
+*Trade-off:* a more complex client (tracks parts, ETags, resume state), in exchange for zero server bandwidth and uploads that shrug off drops.
 
 ### 9.2 Transcoding pipeline: DAG of tasks
-**Requirement it serves:** a video live within minutes despite ~18K tasks/sec.
+**Requirement:** a video live within minutes despite ~18K tasks/sec.
 ```mermaid
 flowchart LR
   A["Raw video"] --> B["Validate + split into chunks"]
@@ -213,30 +201,30 @@ flowchart LR
   AU --> P
   P --> R["Mark READY"]
 ```
-The problem is that transcoding a whole video serially is slow — an hour-long film would take an hour — and we have 500 hours arriving every minute. The approach is to **split each video into ~10-sec chunks** and make each `chunk × resolution` a separate task, so thousands of workers encode a single video in parallel and a 1-hour video finishes in minutes. An **orchestrator** (Temporal / Step Functions) tracks the per-video DAG and feeds ready tasks into SQS; a task's message is deleted only after its output is confirmed in S3, and after 3 failures it goes to the DLQ. Tasks are **idempotent** — same input writes the same output key — so a retry after a crash safely overwrites rather than duplicating. To hit "live in minutes", we finish **360p/720p first** so the video is watchable, and produce 4K afterwards.
+Transcoding a whole video serially is slow — an hour-long film takes an hour — and 500 hours arrive every minute. **Split each video into ~10-sec chunks** and make each `chunk × resolution` a task, so thousands of workers encode one video in parallel and a 1-hour video finishes in minutes. An **orchestrator** (Temporal / Step Functions) tracks the per-video DAG and feeds ready tasks into SQS; a message is deleted only after its output is confirmed in S3, and after 3 failures goes to the DLQ. Tasks are **idempotent** (same input → same output key), so a crash retry overwrites rather than duplicates. For "live in minutes", finish **360p/720p first** so the video is watchable, 4K after.
 
-*Trade-off:* encoding at chunk boundaries is slightly less efficient and the orchestrator is extra machinery, but it buys minutes instead of hours.
+*Trade-off:* chunk-boundary encoding is slightly less efficient and the orchestrator is extra machinery, but it buys minutes instead of hours.
 
 ### 9.3 Adaptive bitrate: HLS/DASH
-**Requirement it serves:** start < 2 sec and rebuffering under 1%, on networks we don't control.
+**Requirement:** start < 2s, rebuffering < 1%, on networks we don't control.
 
-The problem is that one fixed-quality file either stalls on a weak network or wastes bandwidth on a strong one. The approach is **adaptive streaming**: each resolution is cut into **2–6 sec segments**, and a master manifest (`master.m3u8`) lists every quality. The player then picks the quality **per segment** based on measured bandwidth — 1080p on the metro, dropping to 240p in a tunnel, with no interruption. Because the segments are static files, they **cache perfectly on the CDN**, which is what makes edge delivery cheap.
+One fixed-quality file either stalls on a weak network or wastes bandwidth on a strong one. **Adaptive streaming**: each resolution cut into **2–6 sec segments**, a master manifest (`master.m3u8`) lists every quality, and the player picks quality **per segment** from measured bandwidth — 1080p on the metro, 240p in a tunnel, no interruption. Segments are static files, so they **cache perfectly on the CDN**.
 
-*Trade-off:* we store 5–6 encodings of every video (~3x storage) to buy a playback experience that never stalls.
+*Trade-off:* store 5–6 encodings per video (~3x storage) to buy playback that never stalls.
 
 ### 9.4 CDN: popular vs long-tail
-**Requirement it serves:** ~15 Tbps of egress at low latency, everywhere.
+**Requirement:** ~15 Tbps egress at low latency, everywhere.
 
-The problem is that a single origin can't serve global demand, but caching *everything* at every edge is wasteful because most videos are rarely watched. The approach exploits the skew: the **top ~10–20% of videos drive ~80% of traffic**, so those are **pre-pushed to edges** (Netflix goes further and places Open Connect boxes *inside* ISPs). The **long tail** is served **pull-based** — fetched on first request and cached — with an **origin shield** in front of S3 so a thundering herd of edges doesn't all hit the origin at once.
+One origin can't serve global demand, but caching *everything* at every edge is wasteful. Exploit the skew: the **top ~10–20% of videos drive ~80% of traffic** → **pre-push those to edges** (Netflix puts Open Connect boxes *inside* ISPs). The **long tail** is served **pull-based** (fetched on first request and cached), with an **origin shield** in front of S3 so a herd of edges doesn't all hit the origin at once.
 
-*Trade-off:* the first request for a long-tail video is slow (an origin pull), and the CDN bill is the single biggest cost in the system — but there's no other way to serve 15 Tbps.
+*Trade-off:* the first long-tail request is slow (origin pull), and the CDN bill is the biggest cost — but there's no other way to serve 15 Tbps.
 
 ### 9.5 View counts
-**Requirement it serves:** availability over accuracy — an approximate count ~30 sec behind is fine.
+**Requirement:** availability over accuracy — an approximate count ~30s behind is fine.
 
-The problem is that a naive `views = views + 1` on every view turns a viral video into a hot-row write storm. The approach is to count in **Redis** (`INCR views:{videoId}`, trivial load even at 12K/sec) and have a job **batch-flush to the DB every ~30 sec**, collapsing thousands of increments into one write. To stop inflation, a **fake-view filter** uses `SET seen:{user}:{video} NX EX 3600` — if the key already exists, the view isn't counted again within the hour. (Kafka would enter the picture only once analytics, recommendations, or fraud ML need to replay the raw view stream — not for the counter itself.)
+A naive `views = views + 1` per view turns a viral video into a hot-row write storm. Count in **Redis** (`INCR views:{videoId}`, trivial even at 12K/sec) and **batch-flush to the DB every ~30s**, collapsing thousands of increments into one write. A **fake-view filter** uses `SET seen:{user}:{video} NX EX 3600` — an existing key isn't counted again within the hour. (Kafka only enters once analytics/recs/fraud ML need to replay the raw view stream — not for the counter.)
 
-*Trade-off:* a Redis crash loses the increments since the last flush — acceptable for a view count, which is explicitly allowed to be approximate.
+*Trade-off:* a Redis crash loses increments since the last flush — acceptable for an approximate count.
 
 ## Step 10: Decision table (what we chose, why, and what we did not)
 

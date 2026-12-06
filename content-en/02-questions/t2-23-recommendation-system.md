@@ -10,9 +10,9 @@ askedAt: [Netflix, Spotify, Google, Meta, Amazon, Flipkart]
 
 # Design a Recommendation System (YouTube / Spotify / Netflix)
 
-**In one line:** given a user's history (plays, skips, watch time), produce a personalised "for you" list that returns in **under 200ms**, reflects what they did **in this session**, and still works for brand-new users and brand-new content. The real tension is speed versus freshness: a heavy model over a 10M-item catalog can't run per request, yet a nightly-baked list ignores what the user just watched.
+**In one line:** from a user's history (plays, skips, watch time), produce a personalised "for you" list that returns in **under 200ms**, reflects what they did **this session**, and works for brand-new users and content. The tension is speed vs freshness: a heavy model over a 10M-item catalog can't run per request, yet a nightly-baked list ignores what they just watched.
 
-**What the interviewer is really testing:** the *system* around the model, not the ML. Can you build the event pipeline, separate offline training from online serving, split serving into two stages (cheap candidate generation → expensive ranking), decide what to precompute versus compute live, handle cold start, run A/B tests, and hold a strict latency budget.
+**What's being tested:** the *system* around the model, not the ML — event pipeline, offline training vs online serving, two-stage serving (cheap candidate gen → expensive ranking), precompute vs live, cold start, A/B tests, a strict latency budget.
 
 ---
 
@@ -50,12 +50,10 @@ askedAt: [Netflix, Spotify, Google, Meta, Amazon, Flipkart]
 
 ## Step 3: Estimation (only what changes the design)
 
-Each number here forces one architectural choice; compute it, take the decision, move on.
-
-- **The interaction stream is too big to write straight to a DB.** 200M DAU × ~50 events/day is **10B events/day, ~115K/sec average and ~300K/sec at peak**. You cannot point that at a database; it has to land on **Kafka** first and fan out to consumers at its own pace.
-- **A heavy model per request would be ruinous, so we precompute and cache.** The home feed alone is 200M × ~5 opens = 1B/day, **~12K QPS average and ~40K at peak**. Running a full retrieval-plus-ranking pass on every one of those is expensive and latency-risky, which is exactly why the ready list for active users is **precomputed and cached**.
-- **The catalog is too large to score, so we generate candidates first.** With ~10M items, scoring all of them per request is impossible inside 200ms. The two-stage shape falls out of this: **candidate generation narrows 10M down to ~500**, and only those 500 reach the ranker.
-- **The precomputed lists are small enough to keep in RAM.** 200M users × ~100 item IDs × 8 bytes ≈ **160 GB**, which comfortably fits a Redis cluster — so the fast path can be a single sub-5ms Redis read.
+- **Event stream too big for a DB.** 200M DAU × ~50/day = **10B events/day, ~115K/sec avg, ~300K peak** → must land on **Kafka** first and fan out at its own pace.
+- **Heavy model per request is ruinous → precompute + cache.** Home feed = 200M × ~5 opens = 1B/day, **~12K QPS avg, ~40K peak**. Full retrieval+ranking on each is costly and latency-risky → ready list for active users is **precomputed + cached**.
+- **Catalog too big to score → candidates first.** ~10M items can't all be scored in 200ms → **candidate generation narrows 10M → ~500**, only those reach the ranker.
+- **Precomputed lists fit in RAM.** 200M × ~100 IDs × 8B ≈ **160 GB** → fits a Redis cluster → fast path is one sub-5ms read.
 
 > **Say:** "Two-stage is forced by the numbers: cheap retrieval pulls ~500 candidates from 10M, and the heavy ranker runs only on those 500."
 
@@ -92,15 +90,14 @@ POST /events  [{userId, itemId, type, watchMs, ts, requestId}]   → 202 Accepte
 
 ## Step 6: High-level design
 
-Start with the simplest thing that serves a feed, then let each requirement break it.
+Start simple, then let each requirement break it:
 
-**v1 — the strawman.** A Reco Service reads from Postgres, and a nightly batch job writes a top-50 list per user. FR1 (a personalised home feed) works, and for a small catalog this is genuinely enough. It breaks on three requirements:
+- **v1:** Reco Service reads Postgres; a nightly batch writes a top-50 list per user. FR1 works for a small catalog. Three things break it:
+- **~300K events/sec can't go to a DB** → **Event Collector** in front of **Kafka**; land once, fan out to many consumers.
+- **Session freshness < 1 min impossible with a nightly batch** → **Flink** reads Kafka, writes fresh per-user/item features to a **Feature Store (Redis)** within a minute + an online ranking step that uses them.
+- **Scoring 10M/request blows 200ms** → split serving into **candidate generation** (**Vector Index / ANN** + trending + subscriptions) feeding a **Ranking Service** scoring only ~500.
 
-1. **~300K events/sec can't be written to a DB.** Logging every play/skip/like straight to Postgres melts it. → Put an **Event Collector** in front of **Kafka**; events land once and fan out to multiple consumers.
-2. **Session freshness < 1 min is impossible with a nightly batch.** A list baked last night can't react to what the user watched a minute ago. → Add a **Flink** stream processor that reads Kafka and writes fresh per-user/per-item features to a **Feature Store (Redis)** within a minute, plus an online ranking step that uses them.
-3. **Scoring 10M items per request blows the 200ms budget.** → Split serving into **candidate generation** (a **Vector Index / ANN** for nearest items, plus trending and subscriptions) feeding a **Ranking Service** that scores only ~500.
-
-Alongside this, raw events are archived to an **S3 data lake** so **Offline Training (Spark + GPU)** can rebuild embeddings, the ranking model and the precomputed lists each day. Each add-on fixes exactly one broken requirement:
+Raw events also archive to an **S3 data lake** so **Offline Training (Spark + GPU)** rebuilds embeddings, the ranking model and precomputed lists daily.
 
 ```mermaid
 flowchart LR
@@ -121,33 +118,13 @@ flowchart LR
   RS --> RK["Ranking Service"]
 ```
 
-**Why each component exists:**
-- **Event Collector + Kafka:** Kafka absorbs the ~300K/sec peak (NFR4) and feeds **3 consumer groups** (Flink, the S3 sink, analytics) off one stream, with **7-day replay** to backfill features after a bug — SQS gives neither fan-out nor replay. The collector just validates and batches before publishing.
-- **Flink:** computes the real-time features (last 10 items, skips today, what's trending) within a minute, which is what makes session freshness (NFR3) possible.
-- **S3 (data lake):** stores the full raw event history (~1TB/day at 10B × ~100 bytes) cheaply, as the input to daily training.
-- **Offline Training (Spark + GPU):** the daily batch that produces the embeddings, the ranking model and the precomputed lists for active users — none of which can be computed per request.
-- **Vector Index (FAISS/ScaNN/Milvus):** serves FR2 and candidate generation, returning nearest items in ~5ms over 10M — a query SQL simply can't do.
-- **Precomputed recs (Redis):** the fast serving path at 40K QPS, ~160GB in RAM, read in < 5ms so it fits comfortably inside the 30ms retrieval budget.
-- **Feature Store (Redis):** holds the same features for both training and serving (so there's no training-serving skew), read in-memory as a batch for all 500 candidates at once.
-- **Reco Service:** the serving orchestrator — gathers candidates, filters, calls ranking, and falls back to popular items if anything downstream is slow.
-- **Ranking Service (separate):** runs the GBDT/neural-net scorer on the ~500 candidates; it's split out because it needs GPU/large-memory boxes and its own deploy cadence. At small scale an in-process library would do.
+**Design notes:** Kafka absorbs ~300K/sec and feeds **3 consumer groups** (Flink, S3 sink, analytics) with **7-day replay** to backfill features after a bug (SQS gives neither fan-out nor replay). **Ranking is a separate service** (needs GPU/large-memory, own deploy cadence; in-process at small scale). **Feature Store holds the same features for training + serving** → no training-serving skew.
 
 **FR → component:** FR1 → Reco Service + Precomputed Redis + Ranking. FR2 → Vector Index. FR3 → Kafka + Flink + Feature Store. FR4 → trending (Flink) + content embeddings + exploration slot.
 
-**Flow (how it moves):**
-1. **Serve (read):** Client → Gateway → Reco Service. First check **Precomputed recs (Redis)** for the user's ready list — on hit (< 5ms), filter + return top-N. On miss (new/cold user, or stale) → fallback path.
-2. **Candidate generation (fallback / personalize):** Reco Service pulls ~hundreds of nearest items from the **Vector Index (ANN)** and reads real-time features (last 10 items, skips today, trending) from the **Feature Store (Redis)** in a 500-item batch.
-3. **Rank:** candidates + features → **Ranking Service** (GBDT/NN on ~500) → sorted list; Reco Service applies filters (already-seen, out-of-stock) + an exploration slot and returns.
-4. **Write (events):** every impression/click/skip → Event Collector (validate + batch) → **Kafka**. From here it fans out to 3 consumer groups.
-5. **Async — online:** **Flink** reads Kafka and writes features to the **Feature Store** in < 1 min. **Async — offline:** the **S3** sink archives raw events (~1TB/day); daily **Offline Training (Spark+GPU)** reads S3 and produces embeddings → **Vector Index**, a model → **Model Registry**, and active-user lists → **Precomputed recs**.
+**Flow:** Client → Gateway → Reco Service checks **Precomputed recs (Redis)** — hit (< 5ms) → filter + return top-N. Miss/stale → pull ~hundreds of nearest items from **Vector Index (ANN)** + read real-time features (last 10 items, skips today, trending) from **Feature Store** as a 500-batch → **Ranking Service** (GBDT/NN on ~500) → sorted → filters (already-seen) + exploration slot → return. Meanwhile every impression/click/skip → Event Collector → **Kafka**: **Flink** writes features to the Feature Store in < 1 min; the **S3** sink archives raw events (~1TB/day), and daily **Offline Training (Spark+GPU)** produces embeddings → Vector Index, model → Model Registry, active-user lists → Precomputed recs.
 
-**What lives where:**
-- **Kafka (events):** raw interaction stream, 7-day replay; source for all downstream consumers.
-- **S3 (Data Lake):** full event history, cheap, the input for offline training.
-- **Feature Store (Redis):** per-user/per-item fresh features; read by both training and serving (consistency).
-- **Vector Index (ANN):** item embeddings for nearest-neighbor candidate lookup (~5ms over 10M).
-- **Model Registry:** trained ranking/embedding models, versioned; serving loads the model from here.
-- **Precomputed recs (Redis):** ready top-N list for active users, the fast serving path (< 5ms).
+**What lives where:** **Kafka** = raw stream, 7-day replay, source for all consumers. **S3** = full history, cheap, training input. **Feature Store (Redis)** = fresh features, read by training + serving. **Vector Index** = embeddings for ANN (~5ms over 10M). **Model Registry** = versioned models. **Precomputed recs (Redis)** = ready top-N for active users, fast path (< 5ms).
 
 ## Step 7: Main flow: serving the home feed
 
@@ -186,7 +163,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
-This system deliberately spreads data across five stores because each piece has a completely different access pattern — list the pattern first and the store follows.
+Five stores because each piece has a different access pattern — list the pattern, the store follows.
 
 | Data | Access pattern | Store | Why this store |
 |---|---|---|---|
@@ -211,7 +188,7 @@ item catalog (Postgres / Cassandra) → metadata
 vector index (FAISS / Milvus)       → item_id → 128-dim embedding
 ```
 
-**Why not one database for everything?** No single store fits all five patterns. A 10B-event/day append stream wants a log (Kafka) and cheap bulk history (S3), not row-by-row DB writes. The 40K-QPS serving reads want sub-5ms memory (Redis), which a disk-based DB can't guarantee at the p99 tail. "Find the nearest vectors" is a query relational engines simply don't have, so embeddings must live in an ANN index. Only the small relational catalog genuinely belongs in Postgres. Forcing all of this into one DB would blow either the latency budget or the write budget.
+**Why not one DB?** No single store fits all five. A 10B-event/day stream wants a log (Kafka) + cheap bulk history (S3), not row-by-row writes. 40K-QPS reads want sub-5ms memory (Redis), impossible at a disk-DB's p99 tail. "Nearest vectors" isn't a relational query → ANN index. Only the small relational catalog belongs in Postgres. One DB would blow either the latency or the write budget.
 
 ## Step 9: Deep dives (where the interviewer will push)
 

@@ -18,7 +18,7 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
-"Autocomplete" chhota lagta hai par bade choices chhupaata hai — popularity vs personalization, trending kitni fresh, typo count hoga ya nahi. Neeche har jawab architecture hilaata hai, isliye draw karne se pehle pin karo:
+"Autocomplete" bade choices chhupaata hai — popularity vs personalization, trending freshness, typos. Har jawab architecture hilaata hai:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -42,21 +42,19 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 **Out of scope:** typo/spell correction, multi-language, search results page, ads.
 
-**Non-functional — priority order me.** Ye order har aage ke decision ko chalata hai, isliye soch-samajh ke bolo:
-1. **Latency sabse upar.** Box *har keystroke* pe fire hota hai, to slow suggestion no suggestion se bura hai — p99 < 100ms end-to-end, server p99 < 10ms. Yahi ek number wajah hai ki read path pe kuch compute nahi hota.
-2. **Availability.** Suggestions convenience hain, product nahi: system down ho to empty list dete hain aur search phir bhi chalti hai. Isliye replicas + caches pe lean karte hain, dead box kabhi search block na kare.
-3. **Freshness (eventual).** Suggestions reality se lag kar sakti hain — trending ≤ 15 min, baaki ≤ 24 hr. Staleness chalti hai, isiliye live count karne ke bajaye offline precompute kar sakte hain.
-4. **Scale.** 100M DAU, ~46K QPS avg / 150K peak reads, aur ~12K search events/sec writes (async). Caching layers data size nahi, read QPS forcing karta hai.
+**Non-functional — priority order me** (ye order har aage ke decision ko chalata hai):
+1. **Latency sabse upar** — box *har keystroke* pe fire hota hai, to slow no suggestion se bura: p99 < 100ms end-to-end, server p99 < 10ms. Isiliye read path pe kuch compute nahi hota.
+2. **Availability** — suggestions convenience hain: down ho to empty list, search phir bhi chalti hai. Replicas + caches pe lean; dead box search block na kare.
+3. **Freshness (eventual)** — trending ≤ 15 min, baaki ≤ 24 hr. Staleness chalti hai → live count ke bajaye offline precompute.
+4. **Scale** — 100M DAU, ~46K QPS avg / 150K peak reads, ~12K search events/sec writes (async). Caching layers data size nahi, read QPS forcing karta hai.
 
 **CAP choice:** AP. Thodi stale suggestion chalegi; down box nahi → strict freshness se zyada replicas + caches.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Estimation apne aap me matlab nahi rakhta. Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
-
-- **Read QPS hi poori problem hai.** 100M DAU × 10 searches × ~6 keystrokes, aur debounce unhe ~4 calls me collapse kar deta hai, matlab **~4B requests/day ≈ 46K QPS average, peak ~150K**. In me se har ek pe 100ms me DB query nahi chala sakte, isliye *yahi* number precomputation + aage multiple cache layers forcing karta hai.
-- **Data bada hai par huge nahi — bas itna ki shard karna pade.** ~100M unique queries expand hote hain ~1B prefix keys me (max 20 chars). Har key me top 10 × ~30 bytes = 300 bytes, to poora set **~300 GB** — ek box ki RAM ke liye zyada, isliye **shard** karte hain. Achhi baat: top prefixes ~90% traffic le jaate hain aur cache me aaram se aa jaate hain.
-- **Live counting dhoka hai; batch karo.** Logs 1B searches/day ≈ **12K events/sec average (~35K peak)** × 50 bytes = **50 GB/day**. Har search ~20 prefixes touch karti hai, to live counting matlab 250K+ writes/sec hot keys pe — unworkable. Isliye Spark me offline aggregate karte hain, jo write-storm ko ek sasti daily job bana deta hai.
+- **Read QPS hi poori problem hai.** 100M DAU × 10 searches × ~6 keystrokes, debounce se ~4 calls → **~4B req/day ≈ 46K QPS avg, ~150K peak**. Har request pe 100ms me DB query nahi → precompute + cache layers forcing.
+- **Data itna bada ki shard karna pade.** ~100M unique queries → ~1B prefix keys (max 20 chars) × (top 10 × ~30 bytes) = **~300 GB** — ek box ki RAM ke liye zyada → **shard**. Top prefixes ~90% traffic le jaate hain aur cache me aa jaate hain.
+- **Live counting dhoka hai → batch karo.** 1B searches/day ≈ **12K events/sec avg (~35K peak)** × 50 bytes = **50 GB/day**. Har search ~20 prefixes touch → live counting = 250K+ writes/sec hot keys pe, unworkable → Spark me offline aggregate.
 
 > **Bolo:** "Read path hi mushkil hissa hai — 150K QPS at 100ms — isliye har prefix ka top-K KV me precompute karta hoon aur har query O(1) lookup bana deta hoon. Counting ek alag, batched problem hai."
 
@@ -91,16 +89,16 @@ POST /log/search  {query, userId, ts}         → 202 Accepted (async, fire-and-
 
 ## Step 6: High-level design
 
-Live design ka sabse saaf tareeka: sabse simple cheez banao, phir har requirement se use todo. Isse interviewer ko dikhta hai ki tum complexity tabhi lete ho jab koi asli number maange.
+Sabse simple cheez banao, phir har requirement se use todo.
 
-**v1 — strawman.** Ek Postgres table `query_stats(query, count)`, suggest query `LIKE 'ipl%' ORDER BY count DESC LIMIT 10`, aur har search pe `count+1`. Ye sach me chhote scale pe FR1–FR3 chalta hai, aur ye bolna plus point hai — tum over-engineer nahi karte. Ab ise ek-ek requirement se todo:
+**v1 — strawman.** Postgres `query_stats(query, count)`, suggest = `LIKE 'ipl%' ORDER BY count DESC LIMIT 10`, har search pe `count+1`. Chhote scale pe FR1–FR3 chalta hai. Ab ise todo:
 
-1. **150K QPS pe 100ms budget live query ko todta hai.** Per keystroke `LIKE` scan + sort, us QPS pe, kabhi p99 100ms hit nahi karega. → Read path pe compute band karo: har prefix ka **top-K Redis me** precompute karo aur aage **CDN** lagao, taaki common case O(1) cache lookup ho, DB scan nahi.
-2. **300 GB ek box me nahi aata.** Flattened prefix set ek Redis node ke liye bada hai. → **Prefix hash se shard** karo, taaki har node ek slice ka maalik ho aur lookup ab bhi theek ek node touch kare.
-3. **Har search pe `count+1` ek write-storm hai.** 250K+ counter writes/sec hot keys pe DB ko mel dega. → Counting ko serve path se *hata do*: search events **Kafka** me emit karo, phir offline aggregate karo. Kafka do consumers (archive + trending) aur bug ke baad recount ke liye 7-day replay bhi deta hai.
-4. **"15 min me trending" daily batch ke liye bahut fast hai.** Nightly rebuild spike ko 15 min me surface nahi kar sakta. → Batch job ke saath ek chhota **stream aggregator** lagao jo short windows dekhe aur sirf spiking prefixes patch kare.
+1. **150K QPS pe 100ms budget live query ko todta hai** — per keystroke `LIKE` scan + sort kabhi p99 100ms hit nahi karega. → Har prefix ka **top-K Redis me** precompute, aage **CDN** → O(1) lookup, DB scan nahi.
+2. **300 GB ek box me nahi aata.** → **Prefix hash se shard** — har node ek slice, lookup theek ek node touch kare.
+3. **Har search pe `count+1` = write-storm** (250K+ writes/sec hot keys pe). → Counting ko serve path se hata do: events **Kafka** me emit, offline aggregate. Kafka do consumers (archive + trending) + 7-day replay bhi deta hai.
+4. **"15 min me trending" daily batch ke liye bahut fast hai.** → Batch ke saath chhota **stream aggregator** jo short windows dekhe aur sirf spiking prefixes patch kare.
 
-Isi reasoning se ye architecture banta hai:
+Isse ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -118,24 +116,11 @@ flowchart LR
   BU --> RC
 ```
 
-**Ek request ko diagram me chalao:**
-1. **Suggest read.** `Client` 150ms debounce karta hai, local cache dekhta hai, phir prefix `CDN` ko bhejta hai. Hot short prefix ("ip", "sw") sabke liye same hai, to CDN use seedha serve karta hai — origin hop bilkul nahi. Miss pe `API Gateway` → `Suggest Service`, jo `Redis` me prefix→top-K lookup karta hai, serve-time blocklist lagata hai aur return karta hai. Yahan kuch sort ya count nahi hota.
-2. **Log (write).** Har search event `Log Service` → `Kafka search-logs` me jaata hai. Ye counting path jaan-boojh ke serve path se alag hai, taaki logging ka surge kabhi suggestion slow na kare.
-3. **Batch path.** `Kafka` → `S3 raw logs` archive → roz `Spark batch job` 7–30 din ke time-decayed counts nikalta hai → `Top-K Builder` har prefix ka top-K banata + blocklist filter karke `Redis` me versioned bulk load karta hai.
-4. **Trending path.** Wahi `Kafka` stream ek `Stream aggregator (Flink)` ko bhi feed karta hai jo 15-min sliding window pe chalta hai → `Top-K Builder` → `Redis`, to spiking query usi serve path pe minute bhar me dikhne lagti hai.
+**Flow:** Client 150ms debounce, local cache, phir `CDN`. Hot short prefix ("ip") sabke liye same → CDN seedha serve, origin hop nahi. Miss pe: `API Gateway` → `Suggest Service` → `Redis` me prefix→top-K lookup → serve-time blocklist → return (yahan kuch sort/count nahi). Writes `Log Service` → `Kafka`, jaan-boojh ke serve se alag. **Batch:** Kafka → `S3` → roz `Spark` (time-decayed counts, 7–30 din) → `Top-K Builder` (blocklist filter, versioned bulk-load) → Redis. **Trending:** wahi Kafka → `Flink` 15-min sliding window → Builder → Redis, minute bhar me.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Client debounce + local cache** — request ko 150ms rok ke rakhta hai, to 6-keystroke query ~4 calls banti hai, 6 nahi; iske bina read QPS ~1.5x badh jaata bina kisi fayde ke.
-- **CDN** — short prefixes ("a", "ip", "sw") har user ke liye bilkul same hain, to 5-min edge cache 50%+ traffic ko origin tak pahuchne hi nahi deta. Server-side cache yahan madad nahi karta kyunki wo network round-trip nahi bachata.
-- **Suggest Service** — stateless taaki flat scale ho; sirf Redis lookup, serve-time blocklist, aur (logged-in users ke liye) personalization merge karta hai.
-- **Redis (prefix → top-K)** — serve ka hot store: O(1), sub-millisecond, prefix hash se sharded. RAM zyada mehnga lage to same key→value shape DynamoDB (~5ms) pe chala jaata hai, bina code badle.
-- **Kafka search-logs** — throughput ke liye *nahi* chuna (~12K/sec mamuli hai); jagah isliye banata hai kyunki humein do consumers (S3 archiver + Flink) aur pipeline change ke baad recount ke liye 7-day replay chahiye.
-- **S3 raw logs** — sasta durable archive aur Spark job ka input.
-- **Spark batch (daily)** — 50 GB/day ko ~1B prefix keys ke decayed counts me badalta hai; sasta kyunki raat me ek baar chalta hai.
-- **Flink (trending)** — 15-min sliding window jo sirf spiking prefixes patch karta hai. Alternative, har 15 min Spark micro-batch, zyada lag deta hai.
-- **Top-K Builder** — batch + trending merge karta hai, blocklist lagata hai, aur atomic switch ke liye versioned keys likhta hai.
+**Kya kahan rehta hai:** **Client debounce + local cache** — 6-keystroke query → ~4 calls (iske bina QPS ~1.5x). **CDN** — short prefixes har user ke liye same, 5-min edge cache 50%+ origin se door rakhta hai (server cache round-trip nahi bachata). **Suggest Service** — stateless; Redis lookup + serve-time blocklist + personalization merge. **Redis** — O(1), sub-ms, prefix-hash sharded; RAM mehnga ho to DynamoDB (~5ms) pe swap. **Kafka** — throughput ke liye nahi, do consumers (S3 archiver + Flink) + 7-day replay ke liye. **S3** — sasta durable archive, Spark input. **Spark (daily)** — 50 GB/day → decayed counts, sasta nightly. **Flink (trending)** — 15-min window, sirf spiking prefixes patch (vs Spark micro-batch = zyada lag). **Top-K Builder** — batch + trending merge, blocklist, atomic switch ke liye versioned keys.
 
-**Requirement → component map:** FR1 → Client, CDN, Suggest Service, Redis. FR2 → Log Service, Kafka, Spark, Flink, Builder. FR3 → Builder filter + serve-time blocklist. FR4 → Suggest Service + per-user Redis list.
+**Requirement → component:** FR1 → Client, CDN, Suggest Service, Redis. FR2 → Log Service, Kafka, Spark, Flink, Builder. FR3 → Builder filter + serve-time blocklist. FR4 → Suggest Service + per-user Redis list.
 
 ## Step 7: Main flow: user "ipl" type karta hai
 
@@ -163,7 +148,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
-"Mujhe kaunsa DB pasand hai" se mat shuru karo. Pehle access patterns likho, aur har ek se sahi store apne aap niklega:
+Pehle access patterns likho; har ek se sahi store apne aap niklega:
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -181,49 +166,49 @@ query_stats (Spark output, Parquet on S3):
   query_text, count_7d_decayed, last_seen, region
 ```
 
-- **Read store:** hot set ke liye sized Redis cluster; agar poora ~300 GB RAM me rakhna mehnga ho, to wahi key→value shape DynamoDB / Cassandra (~5ms) pe gir jaata hai bina code badle.
-- Value me sirf ranked list nahi, **score bhi** rakhte hain, taaki personalization aur trending sasta re-merge aur re-rank kar sakein.
+- **Read store:** hot set ke liye sized Redis cluster; ~300 GB RAM me mehnga ho to wahi key→value shape DynamoDB / Cassandra (~5ms) pe gir jaata hai, bina code badle.
+- Value me sirf ranked list nahi, **score bhi** rakhte hain, taaki personalization + trending sasta re-merge aur re-rank kar sakein.
 
-**Sab kuch ek hi database me kyun nahi?** Serve path ko 150K QPS pe sub-millisecond key lookups chahiye — wo Redis hai, sirf Redis. Raw logs 50 GB/day ka append-only firehose hai jo sirf bulk me scan hota hai — wo S3 hai, jahan ye DB ke daswe hisse me padta hai. Dono ko ek store pe daalna matlab ya to cold log data pe RAM ke daam dena, ya hot path pe 100ms+ scan latency jhelna. Alag karne se har store wahi ek kaam karta hai jisme wo accha hai.
+**Ek hi database kyun nahi?** Serve path ko 150K QPS pe sub-ms lookups chahiye → sirf Redis. Raw logs 50 GB/day append-only firehose, sirf bulk me scan → S3, DB ke daswe hisse me. Ek store = ya cold logs pe RAM ke daam, ya hot path pe 100ms+ scan.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 Trie vs precomputed prefix → top-K
 **Kaunsi requirement:** ~300 GB pe p99 < 100ms.
-Textbook jawab ek trie hai jisme har node pe top-K cached ho: compact (shared prefixes repeat nahi hote) aur lookup O(length). Problem operational hai — live trie machines pe shard karna mushkil, replicate karna mushkil, aur bina lock kiye update karna mushkil. Isliye main use **flatten** karta hoon: `prefix → top-K` precompute karke plain key→value pairs me rakhta hoon. Ab lookup O(1), aur sharding, replication, CDN caching sab free kyunki ye bas ek KV hai. Cost memory hai: wahi query apne har prefix ke neeche aati hai, jo bilkul wahi 300 GB figure hai. Thodi memory wapas laata hoon prefixes 20–25 chars pe cap karke aur threshold se kam count wale prefixes drop karke (unhe koi search karta hi nahi).
+Textbook jawab trie with top-K per node — compact, lookup O(length) — par live trie shard/replicate/update karna mushkil (bina lock). Isliye use **flatten** karo: `prefix → top-K` precompute karke plain key→value me. Lookup O(1), aur sharding/replication/CDN caching sab free kyunki ye bas KV hai. Cost memory: wahi query har prefix ke neeche = 300 GB figure; wapas laate hain prefixes 20–25 chars pe cap karke aur threshold se kam count wale drop karke.
 
-> **Bolo:** "Concept trie with top-K per node hi hai; KV me flatten karta hoon taaki sharding, replication, CDN caching free mile — memory ke badle operational simplicity leta hoon."
+> **Bolo:** "Concept trie with top-K per node hi hai; KV me flatten karta hoon taaki sharding, replication, CDN caching free mile — memory ke badle operational simplicity."
 
 **Trade-off:** O(1) reads + aasaan sharding, badle me zyada memory.
 
 ### 9.2 Data collection pipeline aur freshness
 **Kaunsi requirement:** trending ≤ 15 min, baaki ≤ 24 hr.
-Har search ek event banta hai: client → Log Service → Kafka. Wahan se do jobs wahi stream padhte hain. **Daily batch** (Spark) last 7–30 din ke scores **time decay** ke saath recompute karta hai — `score = Σ count × 0.9^days_ago` — to pichle hafte hot query naturally neeche jaati hai, hamesha chipki nahi rehti; yeh accurate, sasti backbone hai. Par nightly job match-day spike nahi pakad sakta, isliye ek **15-min stream** (Flink) sliding windows dekhta hai aur jab kisi prefix ka recent rate normal se bahut upar ho to sirf *un* prefixes ko patch karta hai, poora rebuild nahi. Top-K Builder dono ko merge karta hai taaki serve path ko ek combined result mile.
+Har search → event: client → Log Service → Kafka. Do jobs wahi stream padhte hain. **Daily batch** (Spark) 7–30 din ke scores **time decay** ke saath recompute karta hai — `score = Σ count × 0.9^days_ago` — to pichle hafte hot query neeche jaati hai; accurate, sasti backbone. Par nightly job match-day spike nahi pakadta, isliye **15-min stream** (Flink) sliding windows dekhta hai aur sirf *spiking* prefixes patch karta hai. Builder dono ko merge karta hai.
 
-**Trade-off:** ek ke bajaye do pipelines, badle me sasti bulk accuracy + fast trending.
+**Trade-off:** do pipelines, badle me sasti bulk accuracy + fast trending.
 
 ### 9.3 Latency < 100ms: caching layers
 **Kaunsi requirement:** 150K peak QPS pe p99 < 100ms.
-Is QPS pe koi ek layer 100ms tak nahi pahunchati; char stack karte ho, har ek wo traffic absorb karta hai jo agla nahi kar sakta:
-1. **Client:** 150ms debounce (per keystroke fire mat karo), ek local LRU, aur prefetching — jab "ip" return ho, chupke se "ipl" bhi fetch kar lo.
-2. **CDN:** 1–3 character prefixes sabse hot aur sabke liye same, to `max-age=300` zyadatar edge se serve karta hai.
+Koi ek layer 100ms tak nahi pahunchati; char stack karo, har ek wo traffic absorb kare jo agla nahi kar sakta:
+1. **Client:** 150ms debounce, local LRU, prefetch ("ip" return → chupke se "ipl" bhi fetch).
+2. **CDN:** 1–3 char prefixes sabse hot + sabke liye same → `max-age=300` zyadatar edge se serve.
 3. **Service in-memory:** top ~100K prefixes process RAM me, Redis hop bhi bacha.
-4. **Redis:** baaki sab, sub-millisecond.
-Caching ke aage bachi latency network khud hai, isliye **multi-region** chalaate hain aur users ko nearest region pe route karte hain.
+4. **Redis:** baaki sab, sub-ms.
+Bachi latency network khud hai → **multi-region**, nearest region pe route.
 
-**Trade-off:** cached prefixes pe 5 min tak staleness, badle me 50%+ kam origin load.
+**Trade-off:** cached prefixes pe 5 min staleness, badle me 50%+ kam origin load.
 
 ### 9.4 Sharding by prefix
 **Kaunsi requirement:** ~300 GB nodes pe bate, 99.99% availability.
-Keyspace split karne ke do tareeke. **Range by first character** ("a–c" ek node pe) simple hai par bura skewed — "s" bada, "x" chhota — to ek node melt aur doosra idle. **Full prefix hash** (consistent hashing) load even baant deta hai, aur kyunki har suggest request ko theek ek prefix key chahiye, range scan ki zaroorat vaise bhi nahi. Isliye hash karte hain. Ek dikkat genuinely hot prefixes jaise "i" ya "ip" ki hai; unhe extra replicas milte hain aur wo CDN / local cache pe lean karte hain taaki ek shard hammer na ho.
+**Range by first char** ("a–c" ek node pe) simple par bura skewed — "s" bada, "x" chhota → ek node melt. **Full prefix hash** (consistent hashing) load even baanta hai, aur har request ko theek ek key chahiye to range scan vaise bhi nahi chahiye. Hot prefixes "i"/"ip" ko extra replicas + CDN/local cache pe lean, taaki ek shard hammer na ho.
 
-**Trade-off:** range scans chhodte hain — jo is workload ko kabhi chahiye hi nahi — even load ke liye.
+**Trade-off:** range scans chhodte hain (yahan kabhi chahiye hi nahi) even load ke liye.
 
 ### 9.5 Personalization aur offensive filter
 **Kaunsi requirement:** FR3 (offensive terms kabhi na dikhein) aur personalization bhi latency budget me.
-**Personalization** ek merge hai, rebuild nahi: user ke last 50 searches Redis list me rakhte hain aur serve time pe matching history ko global top-K ke upar blend karte hain. Dikkat ye ki personalized response CDN-cache nahi ho sakta, isliye sirf logged-in users ke liye karte hain aur global part baaki sabke liye cached rakhte hain. **Offensive filter** jaan-boojh ke do jagah chalta hai: Builder offline blocklist + ML classifier lagata hai (sasta, bulk pakadta hai), aur Suggest Service serve time pe dobara blocklist lagata hai — to jaise hi koi naya term flag ho, wo turant gayab, agle rebuild ka wait kiye bina.
+**Personalization** merge hai, rebuild nahi: user ke last 50 searches Redis list me, serve time pe matching history ko global top-K ke upar blend. Personalized response CDN-cache nahi hota, isliye sirf logged-in users ke liye; global part baaki sabke liye cached. **Offensive filter** jaan-boojh ke do jagah: Builder offline blocklist + ML classifier (sasta, bulk), Suggest Service serve time pe dobara blocklist — to naya flagged term turant gayab, rebuild wait nahi.
 
-**Trade-off:** personalized (logged-in) traffic CDN bypass karke origin pe zyada hit karta hai.
+**Trade-off:** personalized (logged-in) traffic CDN bypass karke origin pe zyada hit.
 
 ## Step 10: Decision table (kya chuna, kyun, kya nahi)
 

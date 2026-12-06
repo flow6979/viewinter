@@ -18,7 +18,7 @@ askedAt: [Meta, Amazon, Google, Microsoft, ShareChat]
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
-"Design Instagram" bahut bada hai, isliye pehla kaam use chhota karna hai. Neeche har jawab architecture badalta hai, isliye draw karne se pehle settle karo:
+"Design Instagram" bahut bada hai, isliye pehle use chhota karo. Har jawab architecture badalta hai:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -42,24 +42,22 @@ askedAt: [Meta, Amazon, Google, Microsoft, ShareChat]
 
 **Out of scope:** video/reels, DMs, search, explore, ads.
 
-**Non-functional — priority order me.** Ye order aage ke decisions ko shape karta hai, isliye soch-samajh ke bolo:
-1. **Latency.** Ye browsing app hai, to speed *hi* product hai: metadata ke liye feed p99 < 300ms, aur CDN se images 100ms-under first byte. Isiliye feed precomputed hai aur media edge se serve hota hai.
-2. **Availability.** Feed + image reads pe 99.99% — user thodi stale feed ko toote hue se kahin zyada jhelta hai, to write path struggle kare tab bhi reads up rehne chahiye.
-3. **Durability.** Uploaded photo *kabhi* lost nahi — stale count ke ulat, khoi hui yaad maaf nahi hoti, isiliye media pehle S3 (11 nines) pe jaata hai.
-4. **Consistency.** Doosron ke liye eventual theek (followers ~5–10 sec me post dekhein), par user ko apni *khud ki* post turant dikhni chahiye (read-your-own-writes), warna app toota lagta hai.
-5. **Scale.** 500M DAU, 100M uploads/day, ~100:1 read:write, aur celebrities ke followers crores me — wahi aakhri fact hybrid fan-out forcing karta hai.
+**Non-functional — priority order me** (ye aage ke decisions ko shape karta hai):
+1. **Latency** — browsing app, to speed *hi* product hai: metadata ke liye feed p99 < 300ms, CDN se images < 100ms first byte. Isiliye feed precomputed, media edge se serve.
+2. **Availability** — feed + image reads pe 99.99%; stale feed toote se behtar, to write path struggle kare tab bhi reads up.
+3. **Durability** — uploaded photo *kabhi* lost nahi (stale count ke ulat), isiliye media pehle S3 (11 nines) pe.
+4. **Consistency** — doosron ke liye eventual (followers ~5–10 sec me dekhein), par user ko apni *khud ki* post turant (read-your-own-writes).
+5. **Scale** — 500M DAU, 100M uploads/day, ~100:1 read:write, celebrities ke followers crores me — wahi hybrid fan-out forcing karta hai.
 
 **CAP choice:** feed, likes aur counts **AP** (stale count chalega, unavailable feed nahi); media **durability-first** S3 pe, kyunki photo khona wahi ek cheez hai jo undo nahi ho sakti.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Estimation apne aap me matlab nahi rakhta. Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
-
-- **Media volume byte path se app servers ko hata deta hai.** 100M uploads/day **~1,200 uploads/sec** hai, aur ~2 MB original + 3 resized sizes (~500 KB) ke saath wo **~250 TB/day** hai. 250 TB/day app servers ke *through* push nahi kar sakte — isliye clients seedha S3 pe upload karte hain aur app sirf metadata touch karti hai.
-- **Read QPS precomputed, cached feed forcing karta hai.** 500M DAU × ~10 opens ≈ 5B feed reads/day ≈ **60K QPS average, ~150K peak**. In me se har ek pe feed scratch se banana 300ms me impossible hai, isliye feed precomputed aur cached hai.
-- **Image QPS sirf CDN forcing karta hai, aur kuch nahi.** Per feed open ~20 images matlab **~1M+ image requests/sec** — wo number sirf CDN absorb kar sakta hai; unhe S3 se direct serve karna slow aur egress pe barbaad karne wala dono hoga.
-- **Fan-out me celebrity problem dikhta hai.** Ordinary users ke liye ~200 followers × 1,200 posts/sec ≈ **240K feed writes/sec** — theek. Par ek celebrity post (25–50 cr followers) ek post ke liye crores writes hoga. *Yahi* asymmetry wajah hai ki sabko ek jaisa fan-out nahi kar sakte — isliye hybrid fan-out.
-- **Like volume + yearly growth Cassandra ki taraf ishaara.** Likes 500M × ~10 ≈ 5B/day ≈ **~60K writes/sec**, aur post metadata ~1 KB × 100M/day ≈ 100 GB/day (~36 TB/yr). Wo write rate aur growth ek write-optimised, horizontally-sharded store hai — Cassandra, Postgres nahi.
+- **Media volume byte path se app servers ko hata deta hai.** 100M uploads/day = **~1,200/sec**, ~2 MB original + 3 resized (~500 KB) = **~250 TB/day**. Itna app servers ke *through* push nahi kar sakte → clients seedha S3 pe upload, app sirf metadata touch karti hai.
+- **Read QPS precomputed, cached feed forcing karta hai.** 500M DAU × ~10 opens ≈ 5B reads/day ≈ **60K QPS avg, ~150K peak**. Har ek pe feed scratch se 300ms me impossible → precompute + cache.
+- **Image QPS CDN forcing karta hai.** ~20 images/open = **~1M+ image req/sec** — sirf CDN absorb kar sakta hai; S3-direct slow + egress pe barbaad.
+- **Fan-out me celebrity problem dikhta hai.** Ordinary users ~200 followers × 1,200 posts/sec ≈ **240K feed writes/sec** — theek. Par ek celebrity post (25–50 cr followers) = ek post ke liye crores writes. Yahi asymmetry → hybrid fan-out.
+- **Like volume + growth Cassandra ki taraf.** Likes 500M × ~10 ≈ 5B/day ≈ **~60K writes/sec**; post metadata ~1 KB × 100M/day ≈ 100 GB/day (~36 TB/yr). Write-optimised, horizontally-sharded → Cassandra, Postgres nahi.
 
 > **Bolo:** "Guiding rule ye hai ki media bytes kabhi app servers ko touch na karein — clients direct S3 pe upload karte hain aur CDN se read, aur app servers sirf metadata handle karte hain."
 
@@ -105,17 +103,17 @@ POST /stories/upload-url, GET /stories/feed          → stories tray
 
 ## Step 6: High-level design
 
-Live design ka sabse saaf tareeka: sabse simple cheez banao, phir har requirement se use todo. Isse interviewer ko dikhta hai ki tum complexity tabhi lete ho jab koi asli number maange.
+Sabse simple cheez banao, phir har requirement se use todo.
 
-**v1 — strawman.** Ek app service, ek Postgres DB, images ke liye S3 CDN ke peeche, aur feed read pe compute: `ORDER BY created_at LIMIT 20` un logon pe jinhe tum follow karte ho. Ye chhote app pe chalta hai. Ab ise ek-ek requirement se todo:
+**v1 — strawman.** Ek app service, ek Postgres DB, images ke liye S3 CDN ke peeche, aur feed read pe compute: `ORDER BY created_at LIMIT 20` un logon pe jinhe follow karte ho. Chhote app pe chalta hai. Ab ise todo:
 
-1. **250 TB/day media app servers se nahi beh sakta.** Uploads proxy karna fleet ko mel dega. → Client ko ek **pre-signed URL** do aur use seedha **S3** pe PUT karne do, reads **CDN** se — bytes app ko touch nahi karte.
-2. **Inline resizing har upload ko slow aur fragile banata.** → Images **async** process karo: S3 ek event **Kafka** pe daalta hai, ek **Image Processor** 3 sizes banata hai, aur upload response turant return.
-3. **150K QPS pe read pe feed compute 300ms miss karta hai — aur celebrity use poora tod deta hai.** → Har user ki feed **Redis** list me **fan-out workers** se precompute karo, aur celebrities ko *hybrid* approach se handle karo (unki posts read time pe merge, fan-out nahi).
-4. **60K like-writes/sec aur 36 TB/yr Postgres ko kuchal dega.** → Posts, likes aur comments **Cassandra** me (write-optimised, sharded), aur follows **sharded MySQL** me kyunki unhe sirf do-direction lookups chahiye.
-5. **Per like live `count+1` viral posts pe hot row banata hai.** → Counts **Redis** me rakho aur batches me DB me flush karo.
+1. **250 TB/day media app servers se nahi beh sakta.** → Client ko **pre-signed URL** do, seedha **S3** pe PUT, reads **CDN** se — bytes app ko touch nahi karte.
+2. **Inline resizing har upload ko slow aur fragile banata.** → **Async** process: S3 event **Kafka** pe daalta hai, **Image Processor** 3 sizes banata hai, upload response turant return.
+3. **150K QPS pe read pe feed compute 300ms miss karta hai — celebrity use poora tod deta hai.** → Har feed **Redis** list me **fan-out workers** se precompute, celebrities *hybrid* (posts read time pe merge, fan-out nahi).
+4. **60K like-writes/sec aur 36 TB/yr Postgres ko kuchal dega.** → Posts, likes, comments **Cassandra** me (write-optimised, sharded); follows **sharded MySQL** me (sirf do-direction lookups).
+5. **Per like live `count+1` viral posts pe hot row banata hai.** → Counts **Redis** me, batches me DB me flush.
 
-Ye loads bahut alag hain (feed 150K, likes 60K, uploads 1.2K per second), isliye har ek apni service banta hai. Isi reasoning se ye architecture banta hai:
+Ye loads bahut alag hain (feed 150K, likes 60K, uploads 1.2K/sec), isliye har ek apni service banta hai. Isse ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -140,23 +138,11 @@ flowchart LR
   GS --> GDB[("Sharded MySQL follows")]
 ```
 
-**Ek request ko diagram me chalao:**
-1. **Upload.** App `upload-url` maangta hai, phir pre-signed URL se image bytes seedha S3 pe PUT karta hai, app servers ko poori tarah bypass karke. S3 "upload event" Kafka pe daalta hai → Image Processor use uthata hai, 3 sizes + WebP/AVIF banata hai, wapas S3 me likhta hai.
-2. **Post write.** app → Gateway → Post Service post metadata **Cassandra** (source of truth) me likhta hai, phir media ready aur user ke publish karne ke baad `post.live` event Kafka pe emit karta hai.
-3. **Fan-out (async).** Fan-out workers `post.live` consume karte hain, author ke followers (Graph/MySQL se) nikaalte hain, aur har active follower ki **Redis feed list** me `post_id` push karte hain. Celebrity ki post jaan-boojh ke fan-out *nahi* hoti — wahi celebrity escape hatch hai.
-4. **Feed read.** Gateway → Feed Service **Redis** se precomputed `post_id` list leta hai, user ke followed celebrities ki latest posts merge karta hai, metadata Cassandra se hydrate karta hai, rank karta hai; images CDN se load hoti hain (hit → edge, miss → S3 se pull).
-5. **Engagement.** Like ya comment → Engagement Service → Cassandra (truth) me write aur **Redis counter** increment (fast path jo UI padhta hai).
+**Flow:** App `upload-url` maangta hai, phir pre-signed URL se bytes seedha S3 pe PUT, app servers bypass karke. S3 upload event Kafka pe daalta hai → Image Processor 3 sizes + WebP/AVIF banata hai, wapas S3 me likhta hai. Post write: app → Gateway → Post Service metadata **Cassandra** (source of truth) me likhta hai, media ready + publish ke baad `post.live` Kafka pe emit. Fan-out (async): workers `post.live` consume karte hain, author ke followers (Graph/MySQL se) nikaalte hain, har active follower ki **Redis feed list** me `post_id` push — celebrity ki post jaan-boojh ke fan-out *nahi* hoti (escape hatch). Feed read: Gateway → Feed Service **Redis** se precomputed `post_id` list leta hai, followed celebrities ki latest posts merge, Cassandra se hydrate, rank; images CDN se (hit → edge, miss → S3). Engagement: like/comment → Engagement Service → Cassandra me write + **Redis counter** increment (fast path jo UI padhta hai).
 
-**Kya kahan rehta hai, aur kyun:**
-- **Pre-signed URL + S3 + CDN** — media backbone: image ek baar likhi aur karodon baar padhi jaati hai, isliye sasti durable S3 pe hai aur CDN edge se serve hoti hai, kabhi app bandwidth se nahi.
-- **Image Processor** — 3 sizes, WebP/AVIF, aur EXIF/GPS strip; async thik isliye taaki slow resize kabhi user ke "posted" response ko block na kare.
-- **Kafka post-events** — throughput ke liye *nahi* (~1.2K/sec mamuli); jagah isliye banata hai kyunki 2+ consumers (processor, fan-out, notifications), replay (Redis feed cluster lost ho to fan-out dobara), aur per-author ordering taaki `post.live` ko `post.deleted` overtake na kar sake.
-- **Cassandra** — posts, likes, comments: 60K-writes/sec, 36 TB/yr firehose jise sirf write-optimised, auto-sharded store achhe se handle karta hai.
-- **Sharded MySQL (follows)** — social graph ko sirf do-direction lookups chahiye (kaun mujhe follow / main kaun) aur low write volume, isliye simple sharded relational store graph DB se behtar.
-- **Fan-out + Redis feeds** — per active user precomputed `post_id` list (~500M × 500 × 8 B ≈ 2 TB RAM). Ye RAM isliye dete hain kyunki read pe pull + merge 150K QPS pe bahut slow hoga.
-- **Feed Service** — reader jo precomputed feed ko celebrity posts ke saath merge karta hai, hydrate aur rank karta hai.
+**Kya kahan rehta hai:** **Pre-signed URL + S3 + CDN** — media backbone: ek baar likhi, karodon baar padhi, isliye sasti durable S3 + CDN edge, kabhi app bandwidth se nahi. **Image Processor** — 3 sizes, WebP/AVIF, EXIF/GPS strip; async taaki slow resize "posted" response block na kare. **Kafka post-events** — throughput ke liye nahi (~1.2K/sec), par 2+ consumers (processor, fan-out, notifications), replay (Redis feed cluster lost ho to fan-out dobara), aur per-author ordering taaki `post.live` ko `post.deleted` overtake na kare. **Cassandra** — posts, likes, comments: 60K-writes/sec, 36 TB/yr firehose. **Sharded MySQL (follows)** — sirf do-direction lookups (kaun mujhe follow / main kaun), low write volume → simple sharded relational graph DB se behtar. **Fan-out + Redis feeds** — per active user precomputed `post_id` list (~500M × 500 × 8 B ≈ 2 TB RAM); isliye kyunki read pe pull + merge 150K QPS pe bahut slow hoga. **Feed Service** — precomputed feed ko celebrity posts ke saath merge, hydrate, rank.
 
-**Requirement → component map:** FR1 → Post Service, S3, Kafka, Image Processor (stories: TTL). FR2 → Graph + MySQL. FR3 → Fan-out, Redis, Feed Service, CDN. FR4 → Engagement, Cassandra, Redis counters.
+**Requirement → component:** FR1 → Post Service, S3, Kafka, Image Processor (stories: TTL). FR2 → Graph + MySQL. FR3 → Fan-out, Redis, Feed Service, CDN. FR4 → Engagement, Cassandra, Redis counters.
 
 ## Step 7: Main flow: photo upload se feed tak
 
@@ -186,7 +172,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
-Pehle access patterns likho, aur har store apni line se niklega — is app ko sach me char alag stores chahiye:
+Pehle access patterns likho; is app ko sach me char alag stores chahiye:
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -210,16 +196,16 @@ stories (Cassandra with TTL 86400 / Redis sorted set by time)
 feed cache (Redis list): feed:{userId} → [post_id, ...] max 500
 ```
 
-- **Snowflake post IDs** time-sortable hain, isliye precomputed feed ko celebrity posts ke saath merge karna ID pe ek simple merge-sort hai, koi extra timestamp lookup nahi.
-- **Follow graph dono directions me** jaan-boojh ke store hota hai: fan-out-on-write ko author ke *followers* chahiye, jabki feed-read ko *following* chahiye celebrities pull karne ko — dono store karne se kisi bhi path pe mehnga reverse scan bachta hai.
+- **Snowflake post IDs** time-sortable hain, isliye precomputed feed ko celebrity posts ke saath merge karna ID pe simple merge-sort hai, koi extra timestamp lookup nahi.
+- **Follow graph dono directions me** jaan-boojh ke store: fan-out-on-write ko author ke *followers* chahiye, feed-read ko *following* chahiye celebrities pull karne ko — dono se mehnga reverse scan bachta hai.
 
-**Sab kuch ek database me kyun nahi?** Kyunki in char workloads me kuch common nahi. Posts/likes firehose 60K writes/sec hai aur horizontal write scaling chahiye → Cassandra. Follow graph chhota aur relational hai aur do fixed directions me read hota hai → sharded MySQL, jahan Cassandra ki flexible indexing ki kami chubhegi. Feed aur counters 150K QPS pe single-digit milliseconds me read aur mutate hone chahiye → Redis, jise koi disk store match nahi karta. Aur media petabyte-scale blob hai jo edge se padhi jaati hai → S3 + CDN. In me se kisi ek ko shared store pe daalna ya to uski latency, ya write rate, ya cost tod dega — isliye har ek wahan rehta hai jahan uska access pattern sabse sasta aur fast hai.
+**Sab kuch ek database me kyun nahi?** Char workloads me kuch common nahi. Posts/likes firehose = 60K writes/sec, horizontal write scaling chahiye → Cassandra. Follow graph = chhota, relational, do fixed directions → sharded MySQL (Cassandra ki weak indexing chubhegi). Feed + counters = 150K QPS pe single-digit-ms read/mutate → Redis. Media = petabyte-scale edge blob → S3 + CDN. Koi shared store latency, write rate, ya cost tod dega.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 Upload path aur image processing
 **Kaunsi requirement:** durability + fast upload response, 250 TB/day pe.
-Upload ko durable aur instant-feel dono hona hai, aur ye alag-alag kheenchte hain — isliye hum acceptance ko processing se alag karte hain. Client pehle `upload-url` call karta hai, jo validate karta hai (size < 20 MB, image hai), post ko `UPLOADING` mark karta hai, aur ek **15-minute pre-signed PUT URL** deta hai. Phir client **seedha S3 pe** upload karta hai (multipart aur resumable, taaki flaky mobile connection retry kar sake). S3 Kafka pe event fire karta hai, jise ek autoscaling **Image Processor** consume karke 3 sizes + WebP banata hai, privacy ke liye EXIF/GPS strip karta hai, aur moderation (nudity/violence ML) chalata hai. Media ready *aur* user ke publish karne ke baad hi hum post ko `LIVE` flip karte hain, `post.live` emit karte hain, aur fan-out trigger karte hain; processing fail ho to 3 retries, phir DLQ me, user ko error dikha ke.
+Durable aur instant-feel alag-alag kheenchte hain → acceptance ko processing se alag karo. Client `upload-url` call karta hai, jo validate (size < 20 MB, image), post `UPLOADING` mark karta hai, aur **15-min pre-signed PUT URL** deta hai. Phir client **seedha S3 pe** upload (multipart + resumable, flaky mobile retry ke liye). S3 Kafka pe event fire karta hai → autoscaling **Image Processor** 3 sizes + WebP banata hai, EXIF/GPS strip, moderation (nudity/violence ML) chalata hai. Media ready *aur* publish ke baad hi post `LIVE` flip, `post.live` emit, fan-out trigger; fail ho to 3 retries, phir DLQ, user ko error.
 
 > **Bolo:** "Upload S3 ki scale pe chalta hai aur poori app bandwidth bachati hai, aur processing async hai to user ko turant 'posted' dikhta hai — bhaari kaam peeche hota hai."
 
@@ -227,19 +213,19 @@ Upload ko durable aur instant-feel dono hona hai, aur ye alag-alag kheenchte hai
 
 ### 9.2 Feed generation: hybrid fan-out
 **Kaunsi requirement:** 150K peak QPS pe feed p99 < 300ms — celebrity posts samet. Detail: [News Feed](../02-questions/t1-03-news-feed.md).
-Koi bhi pure strategy ise nahi jhelti. **Fan-out on write** (har follower ki Redis list me post_id push) reads instant banata hai par ek celebrity post ko crores writes bana deta hai. **Fan-out on read** (read time pe sabki posts merge) write storm bachata hai par har feed open ko 200+ merges karwata hai. Isliye hum **hybrid** jaate hain, per author chun ke: normal users (< ~10K followers) **write pe fan-out**, jabki celebrities (Virat Kohli, 25 cr followers) **read pe fan-out** — unki kuch recent posts tab merge hoti hain jab viewer unki feed kholta hai. **Inactive** users (30 din) ko poori tarah skip karte hain aur wapas aane pe feed on-the-fly banate hain, jisse bahut saara waste fan-out bachta hai. Redis lists me sirf 8-byte post_ids hote hain; actual content cache se hydrate hota hai.
+Koi pure strategy nahi jhelti. **Fan-out on write** (har follower ki Redis list me post_id push) reads instant banata hai par ek celebrity post ko crores writes. **Fan-out on read** (read time pe sabki posts merge) write storm bachata hai par har open ko 200+ merges. Isliye **hybrid**, per author: normal users (< ~10K followers) **write pe**, celebrities (Virat Kohli, 25 cr followers) **read pe** — unki kuch recent posts open pe merge. **Inactive** users (30 din) skip, wapas aane pe rebuild, waste fan-out bachta hai. Redis lists me sirf 8-byte post_ids; content cache se hydrate.
 
-**Trade-off:** celebrity posts read time pe merge karne se read latency thodi zyada, badle me celebrity post pe crores rows kabhi nahi likhte.
+**Trade-off:** celebrity posts read time pe merge se read latency thodi zyada, badle me crores rows kabhi nahi likhte.
 
 ### 9.3 Likes aur comments counters
 **Kaunsi requirement:** hot posts pe availability aur ~60K like writes/sec.
-Ek viral post (1 lakh likes/minute) naive `count + 1` ko ek hot row bana deti hai jis pe har like contend karta hai. Isliye hum *record* ko *count* se alag karte hain. Record ek idempotent insert hai `likes(post_id, user_id)` me — dobara like no-op hai, jo "maine like kiya?" ka bhi jawab deta hai — aur dikhaya jaane wala count Redis me `INCR post:123:likes` ke roop me rehta hai, jise background job har few sec Cassandra me flush karta hai. Sabse hot posts ke liye ek Redis key bhi contended ho jaati hai, isliye **sharded counter** use karte hain (maan lo 10 keys, read pe sum). UI "1.2M likes" dikhata hai, to exact real-time precision waise bhi nahi chahiye. Comments wahi shape follow karte hain: post_id se partition, time-ordered, cursor-paginated.
+Ek viral post (1 lakh likes/min) naive `count + 1` ko ek hot row bana deti hai. *Record* ko *count* se alag karo: record idempotent insert `likes(post_id, user_id)` me (dobara like no-op, "maine like kiya?" ka bhi jawab), aur dikhaya jaane wala count Redis `INCR post:123:likes`, jise background job har few sec Cassandra me flush karta hai. Sabse hot posts pe ek key bhi contended → **sharded counter** (10 keys, read pe sum). UI "1.2M likes" dikhata hai to exact precision waise bhi nahi chahiye. Comments: post_id se partition, time-ordered, cursor-paginated.
 
-**Trade-off:** count kuch second stale ho sakta hai, aur Redis crash pe last flush ke baad ke increments AOF pe depend karte hain.
+**Trade-off:** count kuch second stale; Redis crash pe last flush ke baad ke increments AOF pe depend.
 
 ### 9.4 Stories with TTL
-**Kaunsi requirement:** cleanup jobs chalaaye bina 24-hour expiry.
-Stories bas aisi posts hain jo khud ko delete kar leti hain, to poora trick expiry ko automatic banana hai, na ki ek cron jise babysit karein. Wo same pre-signed upload use karti hain, par metadata **24-hour TTL** ke saath store hota hai — ya to Cassandra me (native TTL) ya ek Redis sorted set `stories:{userId}` timestamp se scored aur `ZREMRANGEBYSCORE` se trimmed. Story **tray** write pe `tray:{userId}` me fan-out hoti hai (TTL ke saath bhi), celebrities read time pe checked, feed design ki tarah. Media khud **S3 lifecycle rule** se 24 ghante baad clean hoti hai (users jo "highlights" rakhte hain wo alag store hote hain).
+**Kaunsi requirement:** cleanup jobs bina 24-hour expiry.
+Stories aisi posts hain jo khud ko delete kar leti hain → expiry automatic banao, cron nahi. Same pre-signed upload, par metadata **24-hour TTL** ke saath — Cassandra (native TTL) ya Redis sorted set `stories:{userId}` timestamp se scored, `ZREMRANGEBYSCORE` se trimmed. **Tray** write pe `tray:{userId}` me fan-out (TTL ke saath), celebrities read time pe checked, feed ki tarah. Media khud **S3 lifecycle rule** se 24 ghante baad clean ("highlights" alag store).
 
 **Trade-off:** S3 lifecycle sirf daily chalta hai, to media 24 hr se thoda zyada reh sakti hai — read path `expires_at` se filter karta hai to users kabhi nahi dekhte.
 

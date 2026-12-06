@@ -10,9 +10,9 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 
 # Design Distributed Logging & Monitoring (ELK / Datadog)
 
-**Ek line me:** hazaron servers logs aur metrics bhejte hain; platform unhe collect karta hai, engineer ko seconds me search karne deta hai, aur kuch toote to kisi ko page karta hai. Poora problem teen forces ke beech khinchav hai jo ek dusre ko kheenchte hain: **volume TBs/day hai, collection app ko kabhi slow na kare, aur storage bill control me rahe.** Is design ka har asli decision inhi teen forces me se ek ke jeetne ka natija hai.
+**Ek line me:** hazaron servers logs aur metrics bhejte hain; platform unhe collect karta hai, engineer ko seconds me search deta hai, aur kuch toote to kisi ko page karta hai. Teen forces ek dusre ko kheenchte hain: **TBs/day volume, collection app ko kabhi slow na kare, aur storage bill control me rahe.** Har decision inme se ek ke jeetne ka natija hai.
 
-**Interviewer asal me kya dekhta hai:** kya tum ek aisi ingest pipeline bana sakte ho jo incident ke 5–10x burst ko bina error logs khoye aur bina app ko rok ke absorb kare — ek durable Kafka buffer with back-pressure, time-based Elasticsearch indices jo per-document ki jagah date se drop hon, tiered storage taaki saal bhar ka data SSD pe na baithe, aur metrics vs logs vs traces aur high-cardinality trap pe ek saaf kahani.
+**Kya test ho raha:** ek ingest pipeline jo incident ke 5–10x burst ko bina error logs khoye aur bina app ko rok ke absorb kare — durable Kafka buffer + back-pressure, time-based ES indices jo per-document ki jagah date se drop hon, tiered storage taaki saal bhar SSD pe na baithe, aur ek saaf metrics-vs-logs-vs-traces + high-cardinality kahani.
 
 ---
 
@@ -51,15 +51,15 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao. Logging me lagbhag har number ek hi cheez ke baare me hai — storage cost — kyunki wahi decide karta hai ki data kitne din tak searchable rakh sakte ho.
+Yahan lagbhag har number ek hi cheez ke baare me hai — storage cost — jo decide karta hai data kitne din searchable rahe.
 
-- **Ingest rate batati hai ki queue non-negotiable hai.** 10TB/day matlab **~120MB/sec average**, par logs bursty hote hain, to peak ~**400MB/sec** ke paas. ~500 bytes/log par ye **~250K events/sec average, ~800K peak** hai. 800K events/sec ko seedha Elasticsearch me index nahi kar sakte jab wo saath me searches bhi serve kar raha ho — to kisi ko wo burst absorb karna padega, aur yahi poori wajah hai Kafka buffer ko aage lagane ki.
-- **Saal bhar ka data Elasticsearch me physically impossible hai, isliye tiering optional nahi.** ES apni index structures ke liye ~1.2–1.5x overhead jodta hai, aur ek replica ke saath tum **~25–30TB disk per day** pe aate ho. Sirf 7 din hot hi ~200TB hai; poora saal petabytes of SSD — bemaani. Yahi ek fact hot/warm/cold design aur purane data ke liye S3 archive force karta hai.
-- **S3 hi saal bhar ko affordable banata hai.** ~10x compressed, ek din ke logs S3 pe ~1TB, to saal ~**365TB** — hot SSD ki jagah sasta object storage. Isiliye purana data delete nahi, S3 pe move hota hai.
-- **Kafka tumhe ghanton ki safety deta hai, dinon ki nahi.** 120MB/sec pe 72 ghante ~31TB raw; ~5x compressed aur RF 3 replicated, matlab **~20TB Kafka disk**. To realistic buffer **~72 ghante** hai — ES outage jhelne ke liye kaafi, par durable storage ka badla nahi.
-- **Worst case incident hai, aur wahi buffer ki wajah hai.** Incident par **5–10x volume aata hai theek us waqt jab ES pehle se hi ghabraye hue searches serve kar raha hota hai.** Yahi correlation — spike aur load ek saath aana — bina buffer wali pipeline ko pighla dega, isliye durable buffer must hai, nice-to-have nahi.
+- **Ingest rate → queue non-negotiable.** 10TB/day ≈ ~120MB/sec avg, ~400MB/sec peak (bursty). ~500 bytes/line par **~250K events/sec avg, ~800K peak** — ise seedha ES me index nahi kar sakte jab wo saath searches bhi serve kare, to Kafka burst absorb karta hai.
+- **Saal bhar ES me physically impossible → tiering force.** ES ~1.2–1.5x overhead jodta; ek replica → **~25–30TB disk/day**. Sirf 7 din hot ≈ 200TB; saal = petabytes of SSD. Isliye hot/warm/cold + S3 archive.
+- **S3 saal bhar ko affordable banata hai.** ~10x compressed → ~1TB/day, **~365TB/saal** sasta object storage. Isliye purana data delete nahi, S3 pe move.
+- **Kafka ghante deta hai, din nahi.** 120MB/sec × 72h ≈ 31TB raw; ~5x compressed, RF 3 → **~20TB Kafka disk**. Realistic buffer **~72h** — ES outage jhelne ko, durable store ka badla nahi.
+- **Worst case = incident:** **5–10x volume theek us waqt jab ES pehle se frantic searches serve kar raha.** Yahi correlation bina buffer wali pipeline ko pighla deta — buffer must hai.
 
-> **Bolo:** "Yahan sab kuch storage cost drive karta hai: recent data SSD pe fast search ke liye, purana sasti disk pe, aur saal bhar S3 pe compressed. Saal bhar Elasticsearch me petabytes of SSD hoga, isiliye tiering force hai, choose nahi kiya."
+> **Bolo:** "Sab kuch storage cost drive karta hai: recent SSD pe, purana sasti disk pe, saal bhar S3 pe compressed. Saal bhar ES me petabytes of SSD hoga — tiering force hai, choose nahi kiya."
 
 ## Step 4: Core entities
 
@@ -96,17 +96,16 @@ POST /v1/alerts           {query, threshold, window: 5m, notify}      → {alert
 
 ## Step 6: High-level design
 
-Live design ka sabse saaf tareeka: pehle obvious cheez banao, phir har requirement se use todo, taaki jo bhi component jodo uske peeche ek wajah ho jo interviewer ne abhi tumhe dhundhte dekha.
+Pehle obvious cheez banao, phir har requirement se use todo:
 
-**v1 — strawman.** Har host pe ek **Filebeat agent** lagao jo log lines seedha **Elasticsearch** me bhejta hai, aur search ke liye **Kibana** laga do. Kuch sau hosts tak ye sach me chalta hai, aur ye bolna dikhata hai ki tum over-build nahi karte. Ab ise ek-ek requirement se todo:
+- **v1 strawman:** har host pe **Filebeat agent** lines seedha **Elasticsearch** me bhejta hai; search ke liye **Kibana**. Kuch sau hosts tak chalta hai — ye bolna dikhata hai tum over-build nahi karte.
+- **Ingest burst direct write todta hai** (~800K/sec peak, incident me 5–10x): agents ya to app block karte ya logs drop. → Ingest aur storage ke beech **Kafka**; burst log me safe baithta, ES apni speed pe drain, aur kai consumers ek stream padh sakte.
+- **Saal bhar ES me nahi reh sakta** (25–30TB/day): processors **do jagah** likhte — searchable copy **Elasticsearch** (hot/warm/cold), compressed copy **S3 archive** lambi puunch ke liye.
+- **Metrics text index me fizool:** "5m me error rate" docs scan karke aggregate slow hai. → numeric metrics **alag path** se **TSDB** me; Kafka skip (pehle se chhote + agent pe pre-aggregated).
+- **Ek noisy tenant sabko starve karta hai:** → **Ingest Gateway** API-key auth + per-tenant quota/rate-limit Kafka se pehle.
+- **Alerting har minute storage dobara query na kare:** → stateless **Alert Evaluator** thresholds TSDB se aur log-pattern rules seedha Kafka se (doosra consumer group) padhta, pages ES ka wait na karein.
 
-1. **Ingest burst direct write ko todta hai.** ~800K events/sec peak — aur incident me pal bhar ko uska 5–10x — par agents seedha ES me likhein to ya to block karte hain (aur app slow) ya ES busy ho to logs drop karte hain. → Ingest aur storage ke beech ek **durable queue (Kafka)** lagao. Agents aur gateway ko sirf Kafka ko handoff karna hai; burst log me safe baith jata hai, aur ES use apni speed pe drain karta hai. Kafka ek hi stream pe **ek se zyada consumer** bhi padhne deta hai, jo aage chahiye hoga.
-2. **Saal bhar ka data Elasticsearch me nahi reh sakta.** 25–30TB/day ES disk saal bhar ko physically impossible banata hai. → Processors ko **do jagah** likhne do: recent data ke liye ek searchable copy **Elasticsearch** me (hot/warm/cold tiers ke saath), aur lambi puunch ke liye ek compressed copy **S3 archive** me. ES chhota aur fast rehta hai; S3 saal bhar ko affordable rakhta hai.
-3. **Metrics ko text index me rakhna fizool hai.** "5 minute me error rate" aggregate karna log documents scan karke slow aur mehenga hai. → Numeric metrics ek **alag path** se **Time-series DB** me bhejo, jo unhe compressed store karta hai aur ES se kahin sasta aur fast aggregate karta hai. Metrics Kafka skip karte hain kyunki wo pehle se hi chhote aur agent pe pre-aggregated hain.
-4. **Ek noisy tenant sabko starve kar sakta hai.** Open ingest me ek misbehaving service ya tenant poori pipeline ko flood kar sakta hai. → Ingest ke aage ek **Ingest Gateway** lagao jo API-key auth karta hai aur Kafka tak kuch pahuchne se pehle per-tenant quota + rate limit enforce karta hai.
-5. **Alerting ko har minute storage dobara query nahi karni chahiye.** → Ek stateless **Alert Evaluator** chalao jo thresholds TSDB se aur log-pattern rules seedha Kafka stream se (doosra consumer group) padhta hai, taaki pages ES search load ka wait na karein.
-
-Isi reasoning se ye architecture banta hai:
+Isse ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -124,24 +123,11 @@ flowchart LR
   TS --> GF["Dashboards Grafana"]
 ```
 
-**FR mapping:** FR1 (collect + store) → Agent + Gateway + Kafka + Processors + ES/S3; FR2 (search) → Elasticsearch + Kibana; FR3 (metrics dashboards) → Metrics agent + TSDB + Grafana; FR4 (alerts) → Alert Evaluator → PagerDuty/Slack.
+**FR mapping:** FR1 (collect + store) → Agent + Gateway + Kafka + Processors + ES/S3; FR2 (search) → ES + Kibana; FR3 (metrics) → Metrics agent + TSDB + Grafana; FR4 (alerts) → Alert Evaluator → PagerDuty/Slack.
 
-**Ek log line ko diagram me chalao:**
-1. **Ingest (write).** Host ka **Fluent Bit agent** log files tail karta hai, local disk pe buffer karta hai, aur batched, gzipped payload **Ingest Gateway** ko bhejta hai, jo API key authenticate karta hai aur tenant ka quota + rate limit check karta hai. Sab pass to gateway **Kafka logs topic** me produce karta hai aur `202` deta hai. Zaroori baat: app khud sirf ek local file me likhti hai — wo network ya storage ka wait kabhi nahi karti, yani NFR1 construction se hi pura.
-2. **Process aur store.** **Processors** (Vector/Logstash) pehla Kafka consumer group hain. Wo CPU-heavy kaam karte hain — unstructured lines parse, metadata se enrich, PII mask, aur low-value debug sample out — aur ES se alag scale karte hain kyunki parsing load aur search load alag problems hain. Har processed line do jagah jaati hai: **Elasticsearch** me taaki abhi searchable ho, aur **S3 archive** me compressed taaki saal bhar sasti survive kare.
-3. **Metrics (alag path).** Host ka **Metrics agent** numbers seedha **Time-series DB** me likhta hai, jaan-boojh ke Kafka bypass karke — metrics pehle se chhote aur aggregated hain, to log buffer sirf cost jodega, fayda nahi.
-4. **Alerting (async).** **Alert Evaluator** doosra Kafka consumer group + ek TSDB reader hai: wo TSDB pe threshold rules aur Kafka stream pe log-pattern rules chalata hai, aur match pe **PagerDuty / Slack** page karta hai. Kafka seedha padhne se alerts tab bhi fire hote hain jab ES lag kar raha ho.
-5. **Read.** Engineer ki log search **Kibana / Query UI** → Elasticsearch pe jaati hai recent data ke liye (purana data S3 se Athena via, minutes me); dashboards **Grafana** → TSDB pe jaate hain.
+**Flow:** **Fluent Bit agent** files tail karta, local disk pe buffer, batched gzipped payload **Ingest Gateway** ko (API-key auth + quota/rate-limit) → **Kafka** me produce, `202`. App sirf local file me likhti — network/storage ka wait kabhi nahi (NFR1 construction se). **Processors** (pehla consumer group) parse, enrich, PII mask, debug sample out, aur do jagah likhte: **ES** (abhi searchable) + **S3** (compressed, saal bhar sasta). **Metrics agent** seedha **TSDB** me likhta, Kafka bypass. **Alert Evaluator** (doosra consumer group + TSDB reader) TSDB pe threshold aur Kafka pe log-pattern rules chalata, **PagerDuty/Slack** page karta — ES lag kare tab bhi fire. Reads: log search → **Kibana** → ES (purana data S3 se Athena via, minutes me); dashboards → **Grafana** → TSDB.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Agent (Filebeat/Fluent Bit)** — local disk buffer NFR1 ka sabse important tukda hai: wo files tail karta aur batch + gzip karta hai, to slow network ya down pipeline kabhi app me wapas nahi faelti. App ek file me likhti hai; usse bas itna pata hai.
-- **Ingest Gateway** — authenticate aur per-tenant quota enforce karne ki ek hi jagah, taaki noisy neighbour pipeline ke andar ghusne ki jagah darwaze pe hi ruke.
-- **Kafka (logs topic)** — shock absorber. Ye ~72 ghante ka data rakhta hai to ES outage matlab "delayed", "lost" nahi, bure processor deploy ke baad replay deta hai, aur ek stream se do independent consumer groups (processors aur alert evaluator) ko feed karta hai.
-- **Processors** — parse/mask/sample CPU-heavy aur bursty hai; use ES se alag rakhne se dono apne apne axis pe scale karte hain.
-- **Elasticsearch (hot/warm/cold)** — recent 7–30 din, jaha sub-second free-text search sach me maayne rakhti hai; ye chhota rehta hai kyunki lambi puunch kahin aur rehti hai.
-- **S3 archive** — saal bhar ke compressed logs ES se ~10x kam cost pe; keemat ye ki use query karna (Athena) minutes leta hai, jo purane data ke liye theek hai.
-- **Time-series DB** — numeric metrics, jaha columnar/compressed storage text documents scan karne se kahin sasta aur fast aggregate karta hai.
-- **Alert Evaluator** — jaan-boojh ke stateless; iske paas koi data nahi, ye bas TSDB aur Kafka evaluate karta hai, to ise scale aur restart karna aasan hai.
+**Kya kahan rehta hai:** **Agent** = local disk buffer (NFR1 ka key tukda — slow network/down pipeline kabhi app tak nahi). **Gateway** = auth + per-tenant quota ki ek hi jagah (noisy neighbour darwaze pe ruke). **Kafka** = shock absorber: ~72h retention (ES outage = delayed, lost nahi), bure deploy ke baad replay, ek stream se do consumer groups. **Processors** = CPU-heavy parse/mask/sample, ES se alag scale. **ES (hot/warm/cold)** = recent 7–30 din jaha sub-second free-text search maayne rakhti; chhota rehta. **S3** = saal bhar compressed ~10x kam cost (Athena query = minutes, purane data ke liye theek). **TSDB** = numeric metrics, columnar/compressed aggregation. **Alert Evaluator** = stateless, koi data nahi, scale/restart aasan.
 
 ## Step 7: Main flow: log line se search tak
 
@@ -187,9 +173,9 @@ Har tarah ki telemetry kaise likhi aur padhi jaati hai, wahan se shuru karo, aur
 // settings: shards based on size (~30-50GB per shard), refresh_interval 10s
 ```
 
-ES mapping ke andar do choices apni wajah rakhte hain. **Time-based indices** (har din ek naya index, ~50GB pe rollover) matlab retention sirf "purana index drop karo" hai — ek metadata operation — na ki karodon documents ek-ek karke delete karna, jisme Elasticsearch slow aur mehenga hai. Aur sirf `message` `text` hai (free-text search ke liye tokenised); jis par bhi tum filter ya aggregate karte ho — service, host, level, trace_id — wo `keyword` hai, kyunki har field ko full-text banana disk lagbhag double karta hai aur jo tum query karte ho uske liye kuch nahi deta.
+Do ES-mapping choices maayne rakhte hain. **Time-based indices** (har din naya index, ~50GB pe rollover) retention ko metadata op banate — "purana index drop karo" — na ki karodon docs ek-ek delete (ES me slow + mehenga). Aur sirf `message` `text` hai; jo bhi filter/aggregate hota — service, host, level, trace_id — wo `keyword`, kyunki har field full-text karna disk lagbhag double karta bina query fayde ke.
 
-**Sab kuch sirf Elasticsearch me kyun na daalein?** Kyunki teenon telemetry types ke access patterns sach me alag hain, aur unhe ek store me thoosne se har ek bigadta hai. Metrics numbers hain jise tum aggregate karte ho — ek TSDB unhe ES ki documents-index cost ke ek chhote hisse me compress aur roll-up karta hai. Saal bhar ke logs write-once, read-rarely hain — jo koi search nahi karta us data pe ES disk aur indexing dena nira waste hai, to wo S3 pe rehta hai. Traces sampled hain aur key se lookup hote hain, search nahi. ES apni (mehengi) jagah sirf ek cheez ke liye banata hai jisme wo uniquely achha hai: recent logs pe fast free-text search. Har store ko uske pattern se match karna hi wo tareeka hai jisse bill kaabu me rehta hai.
+**Sab kuch sirf ES me kyun nahi?** Teenon telemetry types ke access patterns sach me alag hain. Metrics numbers hain jise aggregate karte ho — TSDB unhe ES ki index cost ke chhote hisse me compress/roll-up karta. Saal bhar ke logs write-once/read-rarely — jo koi search nahi karta us data pe ES disk + indexing nira waste, to S3. Traces sampled + key lookups, search nahi. ES apni (mehengi) jagah sirf recent logs pe fast free-text search ke liye banata hai. Har store ko uske pattern se match karna hi bill kaabu me rakhta hai.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

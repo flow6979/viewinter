@@ -10,15 +10,15 @@ askedAt: [Uber, Ola, Amazon, Google, Meta, Swiggy]
 
 # Design Uber / Ola
 
-**Ek line me:** rider pickup aur drop daalta hai, system paas ka free driver match karta hai, aur rider us driver ki location ko real time me apni taraf aate dekhta hai. Do forces ulti disha me kheenchti hain aur poori problem define karti hain: **lakhon drivers har ~4 second apni location push karte hain (writes ka firehose), jabki ek driver ek time pe theek ek hi rider ko offer hona chahiye (strict consistency).**
+**Ek line me:** rider pickup/drop daalta hai, system paas ka free driver match karta hai, aur rider us driver ko real time me apni taraf aate dekhta hai. Do forces ulti disha me: **lakhon drivers har ~4s location push karte hain (write firehose), par ek driver ek time pe theek ek rider ko offer hona chahiye (strict consistency).**
 
-**Interviewer asal me kya dekhta hai:** kya tum do bilkul alag workloads saath chala sakte ho — ek write-heavy, lossy, in-memory geospatial stream jise durability nahi chahiye, aur ek chhota par strictly-consistent matching/ride path jo driver ko kabhi double-assign na kare — aur dono ke liye sahi storage aur coordination primitive chun sako. Saath me geo basics: location ko kaise index karo ki "nearby drivers dhoondho" fast ho, aur rider ko live updates kaise push karo.
+**Interviewer kya dekhta hai:** do ulte workloads saath chalana — ek write-heavy, lossy, in-memory geo stream (no durability) aur ek chhota strictly-consistent matching/ride path jo driver ko kabhi double-assign na kare — aur dono ke liye sahi store + coordination primitive chunna. Saath me geo basics: location index karna taaki "nearby drivers" fast ho, aur rider ko live updates push karna.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
-"Uber design karo" bahut bada hai. Pehle 3-4 min me ise un flows tak tango jo asli design weight uthate hain — location, matching, tracking — aur baaki chhodo. Neeche har jawab koi decision palatta hai, isliye draw karne se pehle poochho:
+"Uber design karo" bahut bada hai — ise un flows tak tango jo design weight uthate hain (location, matching, tracking). Har jawab koi decision palatta hai:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -41,21 +41,21 @@ askedAt: [Uber, Ola, Amazon, Google, Meta, Swiggy]
 
 **Out of scope:** payment internals, pool/shared rides, scheduled rides, ratings.
 
-**Non-functional — priority order me.** Order random nahi hai; ye batata hai ki tootne pe business ko sach me kya chubhta hai:
-1. **Matching consistency sabse pehle.** Ek driver ek time pe theek ek rider ko offer ho — double-assign matlab do riders samjhte hain ki wahi car aa rahi hai, jo ek visible, trust-todne wali failure hai. Isliye assignment strongly consistent hai, bhale low volume ho.
-2. **Location ka scale, doosre number pe.** 1M online drivers, ~250K location writes/sec, peak ~1K ride requests/sec. Location firehose hi naive designs ko todta hai, isliye storage choice isi ke aas-paas mudhti hai.
-3. **Latency, teesre pe.** Match p95 < 10 sec, live location < 2 sec, nearby search p99 < 100 ms — frozen map ya lamba "finding driver" spinner dekh ke rider churn karta hai, to ye tight hain par consistency jitni life-or-death nahi.
-4. **Availability, ek jaan-boojh ki chhoot ke saath.** Location aur matching ke liye 99.99%, par location *eventually* consistent allowed — 4 second stale driver dot bilkul theek hai, aur yahi tolerance ek fast, lossy in-memory store use karne deti hai.
+**Non-functional — priority order me:**
+1. **Matching consistency sabse pehle** — ek driver ek time pe theek ek rider ko offer ho; double-assign matlab do riders samjhte hain wahi car aa rahi hai — visible, trust-todne wali failure. Isliye assignment strongly consistent, bhale low volume.
+2. **Location ka scale, doosre pe** — 1M online drivers, ~250K location writes/sec, peak ~1K ride requests/sec. Firehose hi naive designs todta hai, storage isi ke aas-paas mudhti hai.
+3. **Latency, teesre pe** — match p95 < 10s, live location < 2s, nearby search p99 < 100 ms; frozen map ya lamba spinner rider ko churn karta hai.
+4. **Availability, ek chhoot ke saath** — location aur matching 99.99%, par location *eventually* consistent: 4s stale driver dot theek hai, isliye fast lossy in-memory store use kar sakte hain.
 
-**CAP stance:** assignment **CP** hai — lock + DB conditional update se backed, to partition me double-assign se behtar match fail karo. Location aur tracking **AP** hain — block karne ki jagah thoda stale positions serve karte rehte hain, kyunki 4-second purana dot kabhi kisi ko nuksan nahi karta.
+**CAP stance:** assignment **CP** — lock + DB conditional update, to partition me double-assign se behtar match fail. Location/tracking **AP** — block ki jagah thoda stale positions serve karte rehte hain.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Har number tabhi tak nikalo jab tak wo koi decision force na kare, phir aage badho.
+Har number tabhi tak jab tak wo koi decision force na kare:
 
-- **Location write rate hi poori kahani hai.** 1M drivers har 4 second = **~250K writes/sec**. Koi disk-based database 250K sustained writes/sec nahi chahta jaha har write geospatial index bhi chhue — to location Postgres me *nahi* reh sakti. Ye ek **in-memory geo store (Redis GEO)** me jaati hai, jaha ek key ka overwrite sasta hai.
-- **Data chhota hai par sirf latest maayne rakhta hai.** ~100 bytes per update = ~25 MB/sec — mamooli. Asli insight: matching ke liye humein hamesha driver ki *current* position chahiye, to har update pichli ko **overwrite** karta hai; accumulate nahi karte. Historical breadcrumbs (route replay aur disputes ke liye) **asynchronously** sasti storage me likhte hain, hot path se hat ke.
-- **Booking volume location ke saamne mamooli hai.** 10M rides/day = **~120/sec** average, ~1K/sec peak. Ek SQL database ke liye ye rounding error hai, isiliye rides — jis data ko ACID transitions chahiye — aaram se **Postgres** me rehti hain jabki location nahi.
+- **Location write rate hi poori kahani hai.** 1M drivers × har 4s = **~250K writes/sec**. Koi disk DB 250K sustained writes/sec nahi chahta jo har write pe geo index bhi chhue → location Postgres me *nahi* reh sakti; ye **in-memory geo store (Redis GEO)** me jaati hai jaha single-key overwrite sasta hai.
+- **Data chhota, sirf latest maayne rakhta hai.** ~100 bytes/update ≈ 25 MB/sec — mamooli. Humein sirf *current* position chahiye, to har update pichli ko **overwrite** karta hai. Historical breadcrumbs (replay/disputes) **async** sasti storage me, hot path se hat ke.
+- **Booking volume mamooli.** 10M rides/day ≈ **120/sec** avg, ~1K/sec peak — ek SQL DB ke liye rounding error. Isiliye rides (ACID transitions chahiye) **Postgres** me rehti hain, location nahi.
 
 > **Bolo:** "Asli load ~250K writes/sec location updates hai, bookings nahi. Location ek in-memory geo index me jo sirf latest rakhta hai; rides low-volume hain aur SQL me jaati hain jaha mujhe ACID transitions milti hain."
 
@@ -93,16 +93,14 @@ WS    /rides/{rideId}/track                           → driver location stream
 
 ## Step 6: High-level design
 
-Sabse simple cheez pehle banao, phir Step 3 ka har number use todo. Isse interviewer ko dikhta hai ki tum Redis GEO aur Kafka isliye uthate ho kyunki koi asli requirement ne force kiya, reflex se nahi.
+Sabse simple cheez se shuru karo, phir Step 3 ka har number use todo:
 
-**v1 — strawman.** Ek Ride Service ek Postgres ke aage. Drivers apni location ek `lat/lng` column me POST karte hain; ride request ek bounding-box query se paas ke drivers dhoondhti hai aur ek row update karke assign karti hai. Ye ~1K drivers pe sach me chalta hai — aur ye bolna dikhata hai ki tum over-build nahi karte. Ab ise ek-ek requirement se todo:
+**v1 — strawman.** Ek Ride Service ek Postgres ke aage. Drivers location ek `lat/lng` column me POST karte hain; ride request bounding-box query se paas ke drivers dhoondhti hai aur ek row update karke assign karti hai. ~1K drivers pe chalta hai — ye bolo, dikhta hai tum over-build nahi karte. Ab ise todo:
 
-1. **250K location writes/sec Postgres ko tabah kar dete hain.** Har update ek row write + geospatial index update + WAL — Postgres 250K/sec se bahut pehle gir jaata hai. → Location ko apni **Location Service** me nikaalo jo **Redis GEO** pe tiki ho, jaha har update ek single `GEOADD` hai jo driver ki pichli position memory me overwrite karta hai. Hum sirf latest rakhte hain, to accumulate kuch nahi hota, aur durability maayne nahi rakhti kyunki lost position 4 second me dobara aa jaati hai.
-2. **Do matching instances same driver utha sakte hain.** Multiple matcher instances chalte hue, do riders ki searches ek hi pal me driver `d1` chun sakti hain aur dono use offer kar sakti hain. → Redis me ek **distributed lock** (`SET lock:driver NX PX 15s`) daalo taaki sirf ek matcher kisi driver ko offer kare, aur use ek **DB conditional update** se final guard do. Ye design ka consistency-wala aadha hissa theek do jagah reh raha hai jo use enforce kar sakti hain.
-3. **Rider ko aisi live updates chahiye jo server shuru kare.** Har second driver ka dot poll karna waste aur laggy hai. → Ek **WebSocket Gateway** jodo taaki server drivers ko offers aur riders ko location updates < 2 sec budget me *push* kar sake.
-4. **Ek location stream bahut consumers ko feed karta hai.** Tracking ko chahiye, surge pricing ko chahiye, history ko chahiye — direct calls se fan-out sab couple kar deta hai aur write path teen-guna. → Har location event ek baar **Kafka** me publish karo; tracking, surge, aur S3 history writer teen independent consumer groups hain, aur Kafka ki retention replay deti hai.
-
-Isi reasoning se ye architecture banta hai:
+1. **250K location writes/sec Postgres ko tabah kar dete hain** (har update row write + geo index + WAL) → ek alag **Location Service** jo **Redis GEO** pe tiki ho, jaha har update ek `GEOADD` hai jo pichli position memory me overwrite karta hai. Sirf latest rakhte hain, aur durability maayne nahi rakhti (lost position 4s me dobara).
+2. **Do matcher instances same driver utha sakte hain** → Redis me ek **distributed lock** (`SET lock:driver NX PX 15s`) taaki sirf ek matcher kisi driver ko offer kare, aur ek **DB conditional update** final guard.
+3. **Rider ko server-initiated live updates chahiye** — har second poll waste aur laggy → ek **WebSocket Gateway** taaki server drivers ko offers aur riders ko locations < 2s budget me *push* kare.
+4. **Ek location stream bahut consumers ko feed karta hai** (tracking, surge, history) — direct fan-out sab couple kar deta hai → har location event ek baar **Kafka** me publish; tracking, surge, aur S3 writer teen independent consumer groups, retention replay deti hai.
 
 ```mermaid
 flowchart LR
@@ -123,19 +121,9 @@ flowchart LR
   K --> H[("S3 location history")]
 ```
 
-**Ek ride ko diagram me chalao:**
-1. **Location (write-heavy, async).** Har ~4 second driver app gateway → Location Service → Redis GEO me `GEOADD` karta hai, pichli position overwrite. Wahi update ek baar Kafka me emit hota hai, jaha tracking, surge, aur history har ek use independently consume karte hain.
-2. **Match.** Rider request Ride Service ko jaata hai, jo Matching Service ko call karta hai. Matching Redis GEO pe `GEOSEARCH` chala ke paas ke available drivers leta hai, unhe **Maps ki road ETA** se rank karta hai (straight-line distance se nahi), phir best driver pe `SET lock:driver NX PX 15s` leta hai. Lock ke saath wo WebSocket Gateway se offer bhejta hai. Driver 15 second me accept na kare to lock expire hota hai aur matching agle candidate pe jaata hai.
-3. **Assign.** Accept pe Ride Service Postgres me ek **conditional update** karta hai — ek transaction me driver `AVAILABLE → ON_TRIP` aur ride `ACCEPTED`. Ye final, authoritative guard hai: failover pe Redis lock lost ho jaye tab bhi DB update zero rows matlab assign saaf-saaf fail.
-4. **Live tracking (async).** Driver location Kafka → WS Gateway consumer → rider ka connection hold karne wale node (Redis registry se) → rider app, 2 second ke andar. Surge aur S3 history writer bas isi stream ke doosre consumers hain.
+**Flow:** Location (write-heavy, async) → har ~4s driver app → gateway → Location Service → Redis GEO me `GEOADD`, pichli position overwrite; wahi update ek baar Kafka me tracking/surge/history ke liye. Match → rider request → Ride Service → Matching Service `GEOSEARCH` se paas ke available drivers leta hai, **Maps road ETA** se rank (straight-line nahi), best pe `SET lock:driver NX PX 15s`, WebSocket se offer; 15s me accept nahi → lock expire → agla candidate. Assign → accept pe ek Postgres **conditional update** driver `AVAILABLE → ON_TRIP` aur ride `ACCEPTED` ek transaction me — final guard: lost Redis lock tab bhi saaf fail (0 rows). Live tracking (async) → location Kafka → WS Gateway consumer → rider ka connection hold karne wale node (Redis registry se) → rider app, < 2s.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Redis GEO** — sirf latest driver position, city-wise sharded. Ye 250K writes/sec absorb karta hai aur radius search sub-100 ms me deta hai kyunki geohash hi sorted-set score hai; ise durability nahi chahiye kyunki positions lagataar dobara aati hain.
-- **Redis locks** — `lock:driver:{id}` 15s TTL ke saath, to ek driver saare matcher instances ke paar ek active offer se map hota hai, aur crashed matcher TTL khatam pe driver auto-release kar deta hai.
-- **Postgres (rides)** — ride state machine aur fare ka source of truth. Yahin ACID maayne rakhta hai: conditional transitions hi asal me double-assign aur illegal state jumps rokti hain.
-- **Kafka** — ek location stream, teen independent consumer groups (tracking, surge, history) + replay. Ye direct calls ya SQS se karna matlab firehose ko teen alag write paths me baantna.
-- **S3** — route replay aur disputes ke liye append-only location history; sasta, hot path se hat ke.
-- **Maps / ETA** — external road- aur traffic-aware ETA, candidates rank karne ko taaki hum us driver ko na bhejein jo physically paas hai par nadi ke us paar.
+**Kya kahan rehta hai:** **Redis GEO** = sirf latest driver position, city-sharded — 250K writes/sec absorb, radius search sub-100 ms (geohash = sorted-set score), durability nahi chahiye. **Redis locks** = `lock:driver:{id}` 15s TTL — ek driver, ek active offer; crashed matcher TTL pe auto-release. **Postgres (rides)** = ride state machine + fare ka source of truth; conditional transitions double-assign aur illegal jumps rokti hain. **Kafka** = ek location stream, teen independent consumer groups (tracking, surge, history) + replay. **S3** = replay/disputes ke liye append-only location history, sasta, hot path se hat ke. **Maps/ETA** = road- aur traffic-aware ETA candidates rank karne ko (nadi ke us paar wale ko nahi).
 
 ## Step 7: Main flow: ride request aur matching
 
@@ -187,35 +175,35 @@ Redis hash:  driver:d1 → {status, lastSeen, rideId}
 Redis lock:  lock:driver:d1 → ride77  (TTL 15s)
 ```
 
-**Sab kuch ek database me kyun nahi?** Dono workloads ki ulti zarooratein hain. Location ek lossy, 250K/sec overwrite stream hai jaha durability bekaar hai aur sirf latest value maayne rakhti hai — Postgres index churn aur WAL me doob jaayega, jabki Redis GEO ise memory me free me sambhal leta hai. Rides bilkul ulta hain: chhota volume, par har transition ek ACID conditional update honi chahiye, kyunki wahi cheez driver ko do baar assign hone se rokti hai — aur yahi wo cheez hai jo ek in-memory store ya wide-column NoSQL (multi-row transactions kamzor) guarantee nahi kar sakte. To location speed ke liye Redis me aur matching correctness ke liye Postgres me; kisi ek ko doosre ke store me daalna us aadhe ko todta hai jisme wo kharab hai.
+**Ek database me sab kuch kyun nahi?** Ulti zarooratein. Location ek lossy 250K/sec overwrite stream hai jaha durability bekaar aur sirf latest maayne rakhta hai — Postgres index churn aur WAL me doob jaayega, Redis GEO ise memory me free sambhal leta hai. Rides ulta: chhota volume, par har transition ACID conditional update honi chahiye — wahi cheez jo double-assign rokti hai, jo in-memory store ya wide-column NoSQL (multi-row txns kamzor) guarantee nahi kar sakte. Location speed ke liye Redis, matching correctness ke liye Postgres; kisi ek ko doosre me daalna us aadhe ko todta hai jisme wo kharab hai.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 250K location writes/sec kahan rakhoge?
-**Kaunsi requirement:** write firehose absorb karna, saath me nearby search p99 100 ms ke neeche.
+**Kaunsi requirement:** firehose absorb karna, saath me nearby search p99 < 100 ms.
 
-Problem volume ka hai: 1M drivers har 4 second update karein matlab koi bhi store jo per location ek row write, ek B-tree index update, aur ek WAL append kare — yaani Postgres — gir jaata hai. Approach hai **Redis GEO**, jaha driver ka geohash hi sorted-set score hai: `GEOADD` O(log N) aur jagah pe overwrite, aur `GEOSEARCH` radius fast lauta deta hai. Ek city ko hotspot banne se rokne ko hum **city-wise shard** karte hain (`drivers:pune`, `drivers:mumbai` alag keys/nodes). Do saste optimisations load aur ghataati hain: **ruka hua driver** har 10–15 sec pe throttle, aur jis driver ka **30 sec se update nahi** aaya use available set se hata do taaki hum kabhi aise phone ko match na karein jo network se gir gaya.
+1M drivers × har 4s koi bhi store jo per location row write + B-tree update + WAL append kare (Postgres) gir jaata hai. Use **Redis GEO**, jaha driver ka geohash hi sorted-set score hai: `GEOADD` O(log N) aur jagah pe overwrite, `GEOSEARCH` radius fast lauta deta hai. **City-wise shard** (`drivers:pune`, `drivers:mumbai`) taaki koi city hotspot na bane. Do saste cuts: **ruka hua driver** har 10–15s throttle, aur **30 sec se update nahi** aaya to driver available set se hata do taaki dead phone match na ho.
 
-*Trade-off:* Redis crash pe pichle kuch second ki positions lost — par drivers 4 second me dobara bhejte hain, to index khud theek ho jaata hai, isliye yahan durability khona throughput ke liye acceptable keemat hai.
+*Trade-off:* Redis crash pe pichle kuch second lost — par drivers 4s me dobara bhejte hain, index khud theek ho jaata hai; durability khona throughput deta hai.
 
 ### 9.2 Nearby drivers kaise dhoondhoge?
-**Kaunsi requirement:** match p95 < 10 sec, wo bhi *road-nearest* driver ke saath, straight-line-nearest nahi.
+**Kaunsi requirement:** match p95 < 10s, *road-nearest* driver ke saath, straight-line nahi.
 
-Naive approach — har driver se distance nikaalo — per request 1M-row scan hai aur bekaar. Approach hai **geohash se index karna**: lat/lng ek chhoti string (`tdr1v`) me encode hoti hai jaha shared prefix matlab physical nazdeeki, to radius search ek prefix lookup ban jaata hai. Ek subtlety jo bolni chahiye wo hai **boundary case** — cell edge ke theek us paar ka driver paas hai par uska hash alag — isliye apna cell *aur uske 8 neighbours* search karo. (Range dikhane ko alternatives bolo: ek **Quadtree** dense areas me chhote cells use karta hai; Uber ka **H3** hexagons use karta hai to saare neighbours equidistant.) Geo index sasta me 10–20 candidates deta hai; phir unhe **Maps road ETA se rank** karo, kyunki nadi ke us paar wala driver 200 m door par road se 20 minute ho sakta hai.
+Har driver se distance = per request 1M-row scan, bekaar. **Geohash se index karo**: lat/lng ek chhoti string (`tdr1v`) me encode hoti hai jaha shared prefix matlab nazdeeki, to radius search prefix lookup. Subtlety: **boundary case** — cell edge ke us paar ka driver paas par hash alag — isliye apna cell *aur uske 8 neighbours* search karo. (Range dikhane ko alternatives: **Quadtree** dense areas me chhote cells; Uber ka **H3** hexagons to neighbours equidistant.) Index sasta me 10–20 candidates deta hai; phir **Maps road ETA se rank**, kyunki nadi ke us paar wala driver 200 m door par road se 20 min ho sakta hai.
 
-*Trade-off:* Maps call latency aur paisa lagta hai, isliye sirf top 10–20 candidates rank karte ho, har paas ke driver ko nahi.
+*Trade-off:* Maps call latency aur paisa lagta hai, isliye sirf top 10–20 rank karte ho, har paas ke driver ko nahi.
 
 ### 9.3 Ek driver ko do rides na mile
 **Kaunsi requirement:** top NFR — double assign zero.
 
-Problem ye hai ki independent matcher instances ek hi pal me same driver chun sakte hain. Approach hai do layers pe do guards. Pehla, ek **distributed lock**: `SET lock:driver:d1 ride77 NX PX 15000` — sirf wahi instance jo key jeete us driver ko offer kare; doosra instance key liya hua dekh ke agle candidate pe jaata hai, aur 15s TTL matcher crash ya driver na-jawab pe driver auto-release kar deta hai. Doosra, kyunki failover pe Redis lock chupchaap lost ho sakta hai, **DB conditional update final truth hai**: `UPDATE drivers SET status='ON_TRIP' WHERE id=d1 AND status='AVAILABLE'` — 0 rows matlab kisi aur ne driver pehle le liya aur assign saaf-saaf fail.
+Independent matcher instances ek hi pal same driver chun sakte hain. Do guards: pehla, ek **distributed lock** — `SET lock:driver:d1 ride77 NX PX 15000` — sirf key jeetne wala instance offer kare; doosra agle candidate pe jaata hai, aur 15s TTL matcher crash ya driver na-jawab pe auto-release. Doosra, kyunki failover pe Redis lock chupchaap lost ho sakta hai, **DB conditional update final hai**: `UPDATE drivers SET status='ON_TRIP' WHERE id=d1 AND status='AVAILABLE'` — 0 rows matlab kisi aur ne driver le liya aur assign saaf fail.
 
-*Trade-off:* Redis lock failover pe perfectly safe nahi, isliye tum jaan-boojh ke extra DB check ki keemat dete ho jo guarantee ko pakka karta hai.
+*Trade-off:* Redis lock failover-safe nahi, isliye extra DB check ki keemat dete ho jo guarantee pakka karta hai.
 
 ### 9.4 Ride state machine
-**Kaunsi requirement:** ride ka state hamesha correct aur kabhi illegal jump na kare (ACID).
+**Kaunsi requirement:** ride state hamesha correct, kabhi illegal jump na kare (ACID).
 
-Ride ek single row flip nahi hai; ye ek defined lifecycle se guzarti hai, aur problem hai illegal ya out-of-order transitions rokna (ek retry `COMPLETED` ride ko wapas `STARTED` kar de).
+Ride ek defined lifecycle se guzarti hai; problem hai illegal ya out-of-order transitions rokna (ek retry `COMPLETED` ko wapas `STARTED` kar de).
 
 ```mermaid
 flowchart LR
@@ -229,16 +217,16 @@ flowchart LR
   B --> N["NO_DRIVER"]
 ```
 
-Approach hai har transition ko ek **guarded update** banana: `UPDATE rides SET status=? WHERE id=? AND status=<expected>`, to galat transition bas koi row nahi chhuti aur reject ho jaati hai. Har successful transition ek event bhi likhti hai (outbox se usi Kafka me) jo notifications aur billing chalati hai — ~1K/sec pe ye volume itna chhota hai ki SQS bhi kaafi tha.
+Har transition ko ek **guarded update** banao: `UPDATE rides SET status=? WHERE id=? AND status=<expected>`, to galat transition 0 rows chhuti aur reject ho jaati hai. Har success ek event bhi likhti hai (outbox se usi Kafka me) jo notifications aur billing chalati hai — ~1K/sec pe SQS bhi kaafi tha.
 
-*Trade-off:* clients ko stale retry pe 409 handle karna padta hai, success maan lene ki jagah — yahi ride state kabhi corrupt na hone ki keemat hai.
+*Trade-off:* clients stale retry pe 409 handle karte hain, success maan lene ki jagah — ride state kabhi corrupt na hone ki keemat.
 
 ### 9.5 Live tracking aur surge
-**Kaunsi requirement:** rider driver ko < 2 sec lag ke saath chalte dekhe; surge asli demand dikhaye.
+**Kaunsi requirement:** rider driver ko < 2s lag ke saath chalte dekhe; surge asli demand dikhaye.
 
-Tracking ki problem hai ek position ko driver se *us specific* node tak pahuchana jo us rider ka connection hold kiye hai. Approach: location **Kafka → WS Gateway** se behti hai, aur gateway rider ka node ek **Redis registry** (`conn:rider1 → node7`) me dekh ke deliver karta hai. **Surge** per geohash cell har minute demand/supply ratio se compute hota hai; threshold se upar multiplier (jaise 1.5x) lagta hai, aur zaroori baat — ye **fare estimate pe lock** hota hai (~2 min valid) taaki price dekhne aur book karne ke beech na badle.
+Tracking ko ek position *us specific* node tak pahuchana hai jo us rider ka connection hold kiye hai: location **Kafka → WS Gateway** se behti hai, gateway rider ka node ek **Redis registry** (`conn:rider1 → node7`) me dekh ke deliver karta hai. **Surge** per geohash cell har minute demand/supply se compute hota hai; threshold se upar multiplier (jaise 1.5x) lagta hai, aur ye **fare estimate pe lock** hota hai (~2 min valid) taaki price dekhne aur book karne ke beech na badle.
 
-*Trade-off:* Kafka hop kuch sau millisecond jodta hai, jo 2-second budget me aaram se fit baithta hai aur ek stream se fully decoupled consumers (tracking, surge, history) deta hai.
+*Trade-off:* Kafka hop kuch sau ms jodta hai, 2s budget me aaram se fit, aur ek stream se fully decoupled consumers deta hai.
 
 ## Step 10: Decision table (kya chuna, kyun, kya nahi)
 

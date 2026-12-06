@@ -53,14 +53,14 @@ askedAt: [Uber, Ola, Amazon, Flipkart, Rapido, Yulu]
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Yahan dilchasp twist ye hai ki user-facing numbers chhote hain; asli load fleet ka cloud se baat karna hai. Neeche har number ek design sawaal settle karne ke liye hai.
+Twist: user-facing numbers chhote hain; asli load fleet ka cloud se baat karna hai.
 
-- **Telemetry write rate hi per-ping database ko reject karta hai.** 100K vehicles me se lagbhag 30% ride me hain (har 10 sec ping) aur 70% idle (har 60 sec): yani 3K + 1.2K ≈ **~4K writes/sec**, aur worst case jaha sab har 10 sec ping karein **~10K/sec**. Ye Uber ke ~250K/sec se lagbhag 25x kam hai, to ek Redis cluster live locations rakh sakta hai — par 10K/sec writes abhi bhi itne zyada hain ki har ping pe Postgres row update na ho, aur isiliye last-known location Redis me rehta hai, SQL source of truth me nahi.
-- **History volume hi time-series store force karta hai.** 10K/sec × 86,400 sec ≈ **~860M points/day**, aur ~60 bytes each pe **~50 GB/day**. Itna Postgres me daalte nahi reh sakte; ye append-only, time-ordered, range se query hota hai — ek time-series store with 90-day TTL, relational table nahi.
-- **Booking load itna chhota hai ki Postgres aasaan, sahi choice hai.** 1M rides/day sirf **~12/sec average** hai, office hours me peak ~**150/sec**. Ye mamooli load hai, to reservations/rides tables plain Postgres me reh sakti hain aur hume ACID aur conditional updates muft milte hain — jo bilkul wahi hai jo no-double-booking requirement maangti hai.
-- **Connection count hi MQTT ko HTTP ke upar force karta hai.** 100K vehicles ko **100K persistent connections** chahiye taaki cloud unlock ko theek us pal push kar sake jab zaroorat ho; ye ~50–100K conns per broker wale kuch brokers hain. HTTP polling unlock latency ko poll interval ke barabar kar dega aur battery + device ka data plan dono nichodega — ek 2G scooter pe non-starter.
+- **Telemetry write rate → no DB per ping.** 100K vehicles me ~30% ride me (ping/10s) + 70% idle (ping/60s) = 3K + 1.2K ≈ **~4K/sec**, worst case sab-10s pe ≈ **~10K/sec**. Uber ke ~250K/sec se ~25x kam, to ek Redis cluster live locations rakhta hai — par 10K/sec abhi bhi itna zyada ki har ping pe Postgres row na likhein, isliye last-known Redis me, SQL me nahi.
+- **History volume → time-series store.** 10K/sec × 86,400 ≈ **~860M points/day**, ~60 bytes each = **~50GB/day**. Append-only, time-ordered, range-query → TSDB with 90-day TTL, relational table nahi.
+- **Booking load → plain Postgres aasaan + sahi.** 1M rides/day ≈ **~12/sec avg**, office-hour peak ~**150/sec**. Mamooli, to reservations/rides Postgres me ACID + conditional updates muft dete — bilkul wahi jo no-double-booking maangti hai.
+- **Connection count → MQTT over HTTP.** 100K vehicles = **100K persistent connections** taaki cloud unlock turant push kare — ~50–100K conns per broker wale kuch brokers. HTTP polling unlock latency ko poll interval ke barabar kar deta aur battery + data plan nichodta — 2G scooter pe non-starter.
 
-> **Bolo:** "Booking QPS chhota hai — asli kaam IoT side pe hai: 100K always-on connections aur ~10K pings/sec. Isi split ki wajah se main fleet ke liye MQTT broker + Kafka + time-series store use karta hoon, par rides plain Postgres me rakhta hoon jaha correctness maayne rakhti hai aur load kam hai."
+> **Bolo:** "Booking QPS chhota hai — asli kaam IoT side pe: 100K always-on connections + ~10K pings/sec. Isi split ki wajah se fleet ke liye MQTT + Kafka + TSDB use karta hoon, par rides plain Postgres me jaha correctness maayne rakhti aur load kam hai."
 
 ## Step 4: Core entities
 
@@ -103,15 +103,14 @@ MQTT  vehicle/{id}/cmd        (cloud → device)   {cmdId, action: UNLOCK | LOCK
 
 ## Step 6: High-level design
 
-Pehle naive version banao aur har requirement se ek tukda chhudao — is tarah diagram ke har box ke saath ek wajah aati hai.
+Pehle naive version banao aur har requirement se ek tukda chhudao:
 
-**v1 — strawman.** Ek **Ride Service** jiske peeche **Postgres**, aur vehicles har kuch second plain HTTP se apni location POST karein. ~1K vehicles tak ye bilkul theek hai, aur ye bolna tumhe over-engineering se bachata hai. Ab ise ek-ek requirement se todo:
-
-1. **100K always-on devices HTTP ko todte hain.** Unlock ko lock tak 3 second ke andar pahuchna hai, matlab cloud ko device pe theek us pal *push* karna hai jab user scan kare — HTTP push nahi kar sakta, aur 100K devices polling battery aur latency barbaad kar dega. → Har vehicle ko ek broker se persistent **MQTT** connection do, taaki commands cloud → device turant jaayein aur pings device → cloud chhote header ke saath.
-2. **10K pings/sec + kai readers direct DB writes ko todte hain.** Wahi location stream search, history, aur ops ko chahiye — aur 10K/sec seedha ek database me likhna sabko couple karta aur use hammer karta hai. → Telemetry ko **Kafka** se fan out karo: ek stream, kai independent consumers, aur dispute investigation ke liye replay.
-3. **Map search Postgres scan nahi kar sakti.** Har app open pe "500m ke andar available vehicles dikhao" source of truth pe ek brutal geo-query hogi. → Ek **Location Consumer** har *available* vehicle ka sirf latest point **Redis GEO** me rakhe, jaha `GEOSEARCH` 50ms ke andar jawab deta hai.
-4. **Do users ko kabhi same vehicle na mile.** Plain read-then-write race me do scans dono succeed kar sakti hain. → Reservations, rides, aur vehicle status **Postgres** me rakho aur har state change ek **conditional update** (`WHERE status = <expected>`) se karo, taaki race me theek ek writer jeete — ACID isliye SQL me rakhne ka poora point hai.
-5. **Lock ek flaky network pe hai.** Unlock function call nahi hai; wo lost ho sakta ya do baar ack ho sakta hai. → Ride logic aur MQTT ke beech ek **Command Service** lagao jo har command ko ek `cmdId` deta hai, device ack ka wait karta hai, aur timeout pe retry karta hai, jabki device `cmdId` se dedupe karta hai.
+- **v1 strawman:** ek **Ride Service** peeche **Postgres**; vehicles har kuch second plain HTTP se location POST karein. ~1K vehicles tak theek — ye bolna over-engineering se bachata hai.
+- **100K always-on devices HTTP todte hain:** unlock ko lock tak < 3s, matlab cloud ko scan ke pal *push* karna hai — HTTP push nahi kar sakta, 100K pollers battery + latency barbaad. → persistent **MQTT** per vehicle; commands cloud → device turant, pings device → cloud chhote header se.
+- **10K pings/sec + kai readers direct DB writes todte hain:** search, history, ops sabko stream chahiye; 10K/sec DB me couple + hammer karta hai. → **Kafka** se fan out: ek stream, kai consumers, disputes ke liye replay.
+- **Map search Postgres scan nahi kar sakti:** har app open pe "500m ke andar available" brutal geo-query. → **Location Consumer** har *available* vehicle ka sirf latest point **Redis GEO** me rakhe, `GEOSEARCH` < 50ms.
+- **Do users ko kabhi same vehicle na mile:** read-then-write race me dono scans jeet sakti. → reservations/rides/status **Postgres** me, har change ek **conditional update** (`WHERE status = <expected>`) — ACID isliye SQL ka point hai.
+- **Lock flaky network pe hai:** unlock lost ho sakta ya do baar ack. → ride logic + MQTT ke beech **Command Service** har ko `cmdId` deta, ack ka wait, timeout pe retry; device `cmdId` se dedupe.
 
 Isse ye architecture banta hai (alternatives Step 10 me justify kiye hain):
 
@@ -134,21 +133,11 @@ flowchart LR
   K --> OPS["Ops Dashboard + heatmaps"]
 ```
 
-**FR mapping:** FR1 (nearby vehicles dekhna) → Search + Redis GEO; FR2/FR3 (reserve, unlock, ride, end) → Ride Service + Postgres + Command Service + MQTT; FR4 (fare + wallet) → Geofence + Payment; FR5 (ops) → Kafka → Ops.
+**FR mapping:** FR1 (nearby dekhna) → Search + Redis GEO; FR2/FR3 (reserve, unlock, ride, end) → Ride Service + Postgres + Command Service + MQTT; FR4 (fare + wallet) → Geofence + Payment; FR5 (ops) → Kafka → Ops.
 
-**Ek request ko diagram me chalao:**
-1. **Search (read):** User app → Gateway → **Vehicle / Search Service** → **Redis GEO** pe `GEOSEARCH` (< 50 ms) → paas ke available vehicles.
-2. **Unlock (write):** Gateway → **Ride Service** → **Postgres** pe conditional update (reserve: available → reserved, race-safe) + **Payment/Wallet** pre-check. Phir **Command Service** `cmdId` ke saath **MQTT Broker** se **Vehicle IoT lock** ko unlock bhejta, ack ka wait, timeout pe retry.
-3. **Ride telemetry (async):** vehicle **MQTT** par pings bhejta (QoS 1) → **Kafka telemetry** (ek stream, kai consumers): **Location Consumer** latest point **Redis GEO** me likhta, pura track **Time-series DB** me jaata, aur **Ops Dashboard** heatmaps banata.
-4. **End ride (write):** Ride Service **Geofence Service** se check (H3 zone me hai ya nahi) → Postgres me ride close + status transition → **Payment/Wallet** idempotent debit → Command Service lock command.
+**Flow:** Search (read): app → Gateway → **Search Service** → **Redis GEO** pe `GEOSEARCH` (< 50ms). Unlock (write): Gateway → **Ride Service** → **Postgres** pe conditional update (available → reserved, race-safe) + **Payment/Wallet** pre-check → **Command Service** `cmdId` ke saath **MQTT** se lock ko unlock bhejta, ack ka wait, timeout pe retry. Ride telemetry (async): vehicle **MQTT** par pings (QoS 1) → **Kafka** (ek stream, kai consumers): **Location Consumer** → latest point **Redis GEO**, pura track → **TSDB**, **Ops Dashboard** → heatmaps. End ride (write): Ride Service **Geofence** check (H3 zone me?) → Postgres me ride close + status transition → **Payment/Wallet** idempotent debit → Command Service lock.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Postgres** — reservations, rides, aur vehicle status: source of truth. Inhe ACID aur conditional transitions chahiye kyunki no-double-booking guarantee ek correctness problem *hai*, aur load (~12–150 rides/sec) itna chhota hai ki SQL simple sahi jawab hai.
-- **Redis GEO** — har available vehicle ka sirf latest point. Search har app open pe chalti hai aur sub-50ms honi chahiye, aur data disposable hai (agli ping overwrite kar deti hai), to in-memory geo-index ideal hai aur Postgres read-hot path se door.
-- **MQTT Broker** — 100K persistent device connections. Ye eklauta tukda hai jo command ko device pe theek us pal push kar sakta hai jab zaroorat ho, ek header ke saath jo 2G scooter ke liye kaafi chhota hai.
-- **Kafka (telemetry)** — ek telemetry stream jo teen-se-zyada independent consumers (location cache, TSDB, ops) ko feed karta hai aur replay deta hai. Yahan fan out karne se writers decoupled rehte hain aur har consumer apne axis pe scale karta hai.
-- **Time-series DB** — full route history replay, disputes, aur battery analytics ke liye: ~860M append-only, time-ordered points per day jo ek relational table ko kuchal denge.
-- **Geofence Service** — zone polygons O(1) end-ride check ke liye H3 cells me pre-indexed; **Payment / Wallet** — unlock pe balance pre-check aur end pe idempotent debit, alag rakha taaki bank hiccup chal rahe unlock ko kabhi block na kare.
+**Kya kahan rehta hai:** **Postgres** = reservations/rides/status source of truth — ACID + conditional transitions kyunki no-double-booking ek correctness problem *hai*, aur load (~12–150/sec) mamooli. **Redis GEO** = har available vehicle ka sirf latest point; har app open pe sub-50ms, disposable (agli ping overwrite), Postgres read-hot path se door. **MQTT Broker** = 100K persistent connections; eklauta tukda jo command turant push kare, 2G-chhote header ke saath. **Kafka** = ek telemetry stream jo 3+ consumers (location cache, TSDB, ops) ko feed + replay deta; writers decoupled, har consumer apne axis pe scale. **TSDB** = full route history replay/disputes/battery analytics ke liye — ~860M append-only points/day jo relational table ko kuchal denge. **Geofence** = zone polygons O(1) end-ride check ke liye H3 me pre-indexed; **Payment/Wallet** = unlock pe balance pre-check + end pe idempotent debit, alag taaki bank hiccup chal rahe unlock ko block na kare.
 
 ## Step 7: Main flow: scan-to-unlock aur end ride
 
@@ -208,9 +197,9 @@ Redis hash:   vehicle:v42 → {status, battery, lastSeen, lockState}
 TSDB:         telemetry(vehicle_id, ts, lat, lng, battery, speed, lockState)
 ```
 
-Do schema details apni jagah banate hain. Partial unique index `one_active_ride` no-double-booking rule ka database-level backstop hai: agar do conditional updates kisi tarah race bhi kar jaayein, index ek hi vehicle ke liye doosri active ride ko impossible bana deta hai. Aur reservations aur rides pe `idempotency_key UNIQUE` ek retried API call ko duplicate booking ya double charge ki jagah no-op bana deta hai.
+Do schema details apni jagah banate hain. Partial unique index `one_active_ride` ek DB-level backstop hai: agar do conditional updates race bhi kar jaayein, ek hi vehicle ke liye doosri active ride impossible. Aur `idempotency_key UNIQUE` ek retried API call ko duplicate booking ya double charge ki jagah no-op bana deta hai.
 
-**Sab kuch sirf ek Postgres me kyun nahi?** Kyunki teen workloads ulti dishaon me kheenchte hain. Telemetry firehose ~860M writes/day hai — wo Postgres me kuch hafton me sharding force karega aur write amplification se ladega, aur us par tumhe kabhi joins ya ad-hoc queries nahi chahiye, to built-in retention wala TSDB sahi ghar hai. Map search ko milliseconds me geo radius chahiye aise data pe jo lagatar overwrite hota aur safely lose ho sakta hai — wo Redis hai, har ping pe WAL churn karne wala durable relational index nahi. Postgres chhote, correctness-critical core ke liye rehta hai — reservations, rides, status — jaha ACID aur conditional updates bilkul wahi hain jo chahiye aur load mamooli hai. **Redis aur TSDB derived, replaceable caches hain; Postgres har us cheez ka eklauta source of truth hai jo paise ya availability ko affect karti hai.**
+**Sab kuch sirf ek Postgres me kyun nahi?** Teen workloads ulti dishaon me kheenchte hain. Telemetry firehose (~860M writes/day) kuch hafton me sharding force karega + write amplification se ladega, aur joins nahi chahiye — built-in retention wala TSDB fit hai. Map search ko milliseconds me geo radius chahiye lagatar overwrite hote, safely lose hone wale data pe — wo Redis hai, har ping pe WAL churn karne wala relational index nahi. Postgres chhote correctness-critical core (reservations, rides, status) ke liye jaha ACID + conditional updates bilkul sahi aur load mamooli. **Redis aur TSDB derived, replaceable caches hain; Postgres har us cheez ka eklauta source of truth hai jo paise ya availability ko affect karti hai.**
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

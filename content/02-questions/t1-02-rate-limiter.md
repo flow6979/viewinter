@@ -39,21 +39,21 @@ askedAt: [Google, Amazon, Stripe, Microsoft, Uber, Razorpay]
 
 **Out of scope:** L3/L4 DDoS (CDN/WAF), billing quotas, usage dashboard.
 
-**Non-functional — priority order me.** Yahan ka order hi poora design hai, kyunki limiter har request pe baithta hai:
-1. **Latency.** Check har ek API call se pehle chalta hai, isliye uska p99 < 2 ms — isse slow hua to tumne wo tax poore product ki latency pe laga diya. Isiliye check ek round trip me ho, multi-step read-modify-write nahi.
-2. **Availability.** Limiter down ho tab bhi API serve karta rahe (99.99%). Rate limiter kabhi wo cheez na bane jo poori API ko offline kar de — isi wajah se neeche wala fail-open stance aata hai.
-3. **Accuracy.** Per-key counting atomic ho (do servers ek saath aakhri token "kharch" na karein), par multi-region aur hot keys pe ~1–5% over-limit chalega — perfect global accuracy cross-region round trips maangegi jo afford nahi.
-4. **Scale.** 1M QPS, ~300M keys, chhota state per key — itna bada ki counter ek process me nahi reh sakta, use sharded in-memory store hona padega.
+**Non-functional — priority order me** (limiter har request pe baithta hai):
+1. **Latency** — check har API call se pehle chalta → p99 < 2 ms, warna wo poore product ki latency pe tax → ek round trip, multi-step read-modify-write nahi.
+2. **Availability** — limiter down ho tab bhi API serve kare (99.99%) → fail-open force karta.
+3. **Accuracy** — per-key counting atomic (do servers ek saath aakhri token na kharchein), par multi-region + hot keys pe ~1–5% over-limit chalega (perfect global accuracy = cross-region round trips jo afford nahi).
+4. **Scale** — 1M QPS, ~300M keys, chhota state → counter ek process me nahi reh sakta → sharded in-memory store.
 
-**CAP choice:** AP. Redis ya network partition pe request allow karte hain (fail-open) aur thoda exactness chhodte hain, kyunki limit enforce karne ke liye real users ko rokna zyada bura failure hai. Ek exception login/OTP hai, jaha fail-closed karte hain — wahan brute-force aane dena ek chhoti outage se bura hai.
+**CAP:** AP. Redis/network partition pe allow (fail-open) aur thoda exactness chhodo — real users ko rokna zyada bura failure. Exception: login/OTP fail-closed (brute-force aane dena chhoti outage se bura).
 
 ## Step 3: Estimation (sirf jo design badle)
 
-Yahan har number ek design sawal settle karne ke liye hai.
+Har number → jo decision wo force karta hai:
 
-- **Op volume sharding force karta hai.** 1M req/sec matlab **1M Redis ops/sec**, kyunki har check ek Lua call hai. Ek Redis node ~100K ops/sec karta, to **~10–20 shards** chahiye — counter ek node nahi ho sakta, aur key pe shard karte hain taaki har client ek shard pe rahe.
-- **State size kehta hai ise memory me rakhna sasta hai.** 100M users × ~3 rules ≈ 300M keys, har ek sirf 2 fields (~50 bytes) ≈ **~15 GB**. Redis cluster me aaram se aata, to constraint memory nahi — throughput aur latency hai. Bolna achha: hum storage-bound nahi, round-trip-bound hain.
-- **Latency topology set karti hai.** Gateway → Redis same AZ ~0.5 ms, jo < 2 ms budget me fit hota *tabhi jab* ek round trip ho. Yahi wo hard constraint hai jo multiple reads ya lock maangne wale kisi bhi algorithm ko bahar karta — isliye ek atomic Lua script.
+- **1M Redis ops/sec** (per check ek Lua call); ek node ~100K ops/sec → **~10–20 shards**, key pe sharded taaki har client ek shard pe rahe.
+- **~15 GB state** (300M keys × 2 fields × ~50 B) → Redis cluster me aaram se → storage-bound nahi, round-trip-bound.
+- **~0.5 ms** gateway → Redis (same AZ) < 2 ms budget me fit *tabhi jab* ek round trip → multiple reads ya lock maangne wale algorithm bahar → ek atomic Lua script.
 
 > **Bolo:** "Ye round-trip-bound hai, storage-bound nahi: per check ek atomic Lua call, 1M QPS pe key se ~15 shards. 15 GB state mamooli hai."
 
@@ -94,14 +94,14 @@ PUT  /rules/{ruleId}  {endpoint, keyType, capacity, refillPerSec}
 
 ## Step 6: High-level design — chhote se shuru karo, phir requirements use todein
 
-Sabse simple limiter banao jo chale, phir har requirement se use todo. Isse design imaandar rehta hai ki shared state aur rules DB ki zaroorat kyun hai.
+Sabse simple limiter banao, phir har requirement se use todo:
 
-**v1 — strawman.** Ek API gateway, in-memory token buckets, aur rules config file me hard-coded. Ek gateway pe ye sach me limits sahi enforce karta — aur ye bolna zaroori hai, kyunki yahi batata hai ki scale pe hum kya khote hain. Ab ise todo:
+**v1 — strawman.** Ek API gateway, in-memory token buckets, rules config file me hard-coded. Ek gateway pe ye sahi enforce karta — jo batata hai scale pe hum kya khote hain. Ab todo:
 
-1. **1M QPS ko kai gateways chahiye, aur in-memory state limit ko multiply karta.** N gateways chalao aur har ek ka apna bucket, to "100/min" rule effectively N × 100/min ban jaata — limit bemaani. → Counter ko **Redis Cluster me shared state** me daalo, `rl:{rule}:{client}` se keyed, taaki har gateway *same* bucket decrement kare.
-2. **Shared counter concurrency me sahi rehna chahiye.** Do gateways ek saath same bucket padhein to dono soch sakte token free hai. → refill + check + decrement **ek Lua script** me karo; Redis single-threaded hai, to poora ek round trip me atomic (jo < 2 ms budget bhi respect karta).
-3. **"Bina deploy rules badlo" config file ko todta hai.** File edit karke redeploy karna limit badalne ke liye bahut slow hai. → Rules **Postgres** me admin API ke peeche rakho, aur har gateway **30s me poll** karke local cache me laaye — to rule changes bina deploy propagate hote aur check path phir bhi zero extra call karta.
-4. **Galat rule chupchap real users ko 429 kar sakta.** → Har decision (allow/429 + rule id) **metrics** ko bhejo, taaki galat rule ya spike turant dikhe.
+1. **1M QPS ko kai gateways chahiye**, aur in-memory state limit multiply karta (N gateways → N × 100/min) → **Redis Cluster me shared state**, `rl:{rule}:{client}` se keyed, taaki har gateway *same* bucket decrement kare.
+2. **Concurrency** — do gateways dono token free samajhein → refill + check + decrement **ek Lua script** me; Redis single-threaded → ek round trip me atomic (< 2 ms budget me).
+3. **"Bina deploy rules badlo"** config file ko todta → rules **Postgres** me admin API ke peeche, har gateway **30s me poll** karke local cache me — bina deploy propagate, check path pe zero extra call.
+4. **Galat rule chupke real users ko 429 kar sakta** → har decision (allow/429 + rule id) **metrics** ko bhejo.
 
 ```mermaid
 flowchart LR
@@ -115,19 +115,11 @@ flowchart LR
   G -- "metrics" --> M["Metrics and alerts"]
 ```
 
-Defend karne layak structural choice: limiter **gateway middleware** ke roop me rehta hai, per-service library ya client check nahi. Ek enforcement point matlab bad traffic kisi bhi backend tak pahuchne se pehle ruk jaata, aur rule logic services ke beech drift nahi karta ya untrusted client se bypass nahi hota.
+Defend karne layak structural choice: limiter **gateway middleware** hai, per-service library ya client check nahi — ek enforcement point bad traffic ko kisi bhi backend se pehle rok deta, aur rule logic drift ya untrusted client se bypass nahi hota.
 
-**Ek request ko diagram me chalao:**
-1. **Rules load (background).** Admin API ek rule change Postgres me likhta; har gateway 30s me poll karke local cache refresh karta. Ye jaanbujhke check path se bahar hai — request kabhi Postgres ka wait nahi karti.
-2. **Allowed.** Client → LB → API Gateway. Gateway local cache se rule match karta, phir Redis Cluster key `rl:{rule}:{client}` pe wahi ek Lua script (refill + check + decrement) atomically chalata. Tokens bache → backend ko forward karta aur response headers me remaining quota deta. Yahi poora hot path hai: ek in-memory rule match + ek Redis round trip.
-3. **Rejected.** Script `allowed=false` de → gateway khud `429 + Retry-After` deta aur backend chhua tak nahi — yahi edge pe enforce karne ka point hai.
-4. **Observability.** Har decision (allow ya 429, rule id ke saath) metrics ko jaata, to galat rule ya attack turant dashboard pe dikhe.
+**Flow:** Admin API rules Postgres me likhta; har gateway 30s me local cache me poll karta (check path se bahar). Request pe: gateway local cache se rule match karta → Redis key `rl:{rule}:{client}` pe wahi ek Lua script (refill + check + decrement) atomically chalata. Tokens bache → backend ko forward, headers me remaining quota (poora hot path = ek in-memory match + ek Redis round trip). `allowed=false` → gateway khud `429 + Retry-After` deta, backend chhua tak nahi. Har decision (rule id ke saath) → metrics.
 
-**Kya kahan rehta hai, aur kyun:**
-- **Redis Cluster** — per-key bucket state (`tokens`, `last_refill_ts`), key pe sharded. Yahan isliye kyunki state hot, chhota, aur har request pe read-modified hota, aur Redis atomic (single-threaded Lua) updates sub-millisecond me deta. Durability nahi chahiye — restart matlab kuch sec limit loose.
-- **Rules DB (Postgres)** — rules ka source of truth (capacity, refill rate, scope). Relational aur audited kyunki rules kam hain, rarely change, aur change history chahiye; iske liye Redis-level speed nahi chahiye.
-- **Gateway local cache** — rules ki copy, 30s poll se refresh. Ye sirf isliye hai ki check path do round trips (rule lookup + counter) ki jagah ek pe rahe.
-- **Metrics/alerts** — 429 counts aur rule-wise breakdown, galat rule ka early-warning system.
+**Kya kahan rehta hai:** **Redis Cluster** = per-key bucket state (`tokens`, `last_refill_ts`), key pe sharded — hot, chhota, har request pe read-modified, atomic single-threaded Lua, no durability (restart = kuch sec limit loose); **Rules DB (Postgres)** = rules source of truth (capacity, refill, scope) — relational + audited, kam rows, rarely change, speed bemaani; **Gateway local cache** = 30s poll se rules copy — check ko ek round trip pe rakhta; **Metrics/alerts** = 429 counts + rule-wise breakdown, galat rule ka early-warning.
 
 ## Step 7: Main flow: ek request check karna
 
@@ -151,7 +143,7 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice — store access pattern se chuno
 
-Yahan do bilkul alag data shapes hain, aur yahi split poora jawab hai:
+Do ulti data shapes, aur yahi split poora jawab hai:
 
 | Data | Access pattern | Store | Ye store kyun |
 |---|---|---|---|
@@ -168,7 +160,7 @@ Rules table (Postgres)
   rules(id PK, endpoint, method, key_type, tier, capacity, refill_per_sec, enabled, updated_at)
 ```
 
-**Dono ke liye ek DB kyun nahi?** Kyunki dono ki requirements ulti hain. Bucket state *har* request pe likha jaata — 1M atomic updates/sec, sub-millisecond latency budget aur koi durability requirement nahi, jo bilkul in-memory Redis ka kaam hai aur durable disk-backed DB ke liye bilkul kharaab (har request pe disk write latency budget turant uda dega). Rules iska ulta hai: muthhi bhar rows, har 30s local cache se padhi, kabhi-kabhi insaan badle, jahan tum relational structure aur audit trail *chahte* ho aur latency ki *parwah nahi*. Dono ko ek store me ghusaana matlab ya hot path pe disk latency bhugto ya rules pe durability aur audit chhodo — isliye har ek us store me jaata hai jo uske access shape se match kare.
+**Dono ke liye ek DB kyun nahi?** Requirements ulti hain. Bucket state = 1M atomic updates/sec, sub-ms, no durability — in-memory Redis ka kaam, disk-backed DB ke liye kharaab (per request disk write budget uda dega). Rules = muthhi bhar rows, har 30s cache se padhi, insaan kabhi-kabhi badle, jahan relational structure + audit *chahiye* aur latency ki *parwah nahi*. Ek store matlab ya hot path pe disk latency ya rules pe durability/audit chhodo — isliye har ek us store me jo uske shape se match kare.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
