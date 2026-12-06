@@ -39,25 +39,27 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, Paytm]
 
 **Out of scope:** login UI, link edit, long URL dedup, spam ML.
 
-**Non-functional (priority order me)**
-1. **Latency:** redirect p99 < 50 ms
-2. **Availability:** redirect 99.99%, create 99.9%
-3. **Uniqueness:** do long URLs ko kabhi same code nahi
-4. **Scale:** 100M naye URLs/day, 100:1 read/write, 10 saal retention
-5. **Analytics:** eventual, ~1 min delay chalega
-6. **Non-guessable:** codes sequential na dikhein (optional, poochh lo)
+**Non-functional — priority order me.** Ye order har aage ke decision chalata hai, isliye soch-samajh ke bolo:
+1. **Redirect pe latency.** Redirect kisi aur ke page load ke aage lagta hai, isliye p99 < 50 ms. Isi wajah se read path cache-first hai — har click pe disk read afford nahi kar sakte.
+2. **Redirect pe availability.** Redirect 99.99%, create 99.9%. Create toota to irritating; redirect toota to bahar maujood har link dead ho jaata hai, isliye read path write path ke down hone pe bhi chalna chahiye.
+3. **Uniqueness.** Do alag long URLs kabhi same code pe collide na karein, warna chupchap galat site pe bhej denge. Yahi ek jagah hai jaha real consistency chahiye.
+4. **Scale.** 100M naye URLs/day, 100:1 read/write, 10 saal retention — itna bada ki ek box aur ek table dono toot jaate, yahi KV store aur caching ki taraf dhakelta hai.
+5. **Analytics eventual.** ~1 min delay chalega, isliye analytics async pipeline pe chale aur redirect ke latency budget ko chhue hi na.
+6. **Non-guessable (optional, poochh lo).** Sequential codes se koi bhi doosron ke links enumerate kar sakta hai, isliye codes ordered na dikhein.
 
-**CAP choice:** redirect pe AP, thoda stale cache chalega. Consistency sirf create pe (uniqueness): range allocation + conditional insert.
+**CAP choice:** redirect pe AP — thoda stale cache chalega kyunki redirect serve karna use fail karne se hamesha behtar hai. Consistency sirf create path pe laate hain, jaha uniqueness maayne rakhti hai: range allocation + conditional insert.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-- Writes: 100M/day ≈ **1,200/sec**, peak ~5K/sec. Ek DB bhi sambhal leta.
-- Reads: 100x ≈ **120K/sec**, peak ~500K/sec → **cache must**.
-- Storage: ~500 bytes/row × 100M × 365 × 10 saal ≈ 365B rows ≈ **~180 TB** → sharding.
-- Clicks: **~10B events/day**, peak ~500K/sec → analytics pipeline ka volume.
-- Code length: 62^7 ≈ 3.5T, 365B rows ke liye kaafi.
+Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
 
-> **Bolo:** "120K read QPS aur ~180 TB → heavy caching + short code pe sharded KV store."
+- **Writes chhote hain; create path over-build mat karo.** 100M/day sirf **~1,200 writes/sec**, peak ~5K/sec. Ek achha DB bhi ise jhel le, isliye pressure create path pe hai *nahi* — ye bolna plus point hai, kyunki tumhe use over-engineer karne se rokta hai.
+- **Reads asli load hain, aur cache force karte hain.** 100:1 pe **~120K reads/sec**, peak ~500K/sec. p99 < 50 ms ke liye DB ko 500K baar/sec nahi hit kar sakte, isliye store ke aage read-through cache optional nahi — yahi design ki reedh hai.
+- **Storage sharding force karta hai.** ~500 bytes/row × 100M/day × 365 × 10 saal ≈ 365B rows ≈ **~180 TB**. Ek node pe nahi aayega, isliye store ko shard karna hoga — aur kyunki har lookup code se hai, short code pe shard karte hain.
+- **Click volume async pipeline force karta hai.** Har redirect ek click event, to **~10B events/day**, peak ~500K/sec. Inhe inline likhna redirect ka kaam double kar dega, isliye ye queue aur OLAP store me jaate hain, hot path se bahar.
+- **Code length numbers se nikalta hai.** 62^7 ≈ 3.5T codes, 365B rows se kaafi zyada — to 7 Base62 characters headroom ke saath kaafi, lambe code ki zaroorat nahi.
+
+> **Bolo:** "Create path chhota hai (~1.2K/sec); asli problem 120K+ read QPS aur ~180 TB hai, isliye design heavy caching + short code pe sharded KV store hai."
 
 ## Step 4: Core entities
 
@@ -85,9 +87,18 @@ GET  /urls/{shortCode}/stats                       → {clicks, byCountry, byDay
 
 > **Bolo:** "Redirect plain GET hai, `Location` header ke saath 302. Browser khud original URL pe jata hai."
 
-## Step 6: High-level design
+## Step 6: High-level design — chhote se shuru karo, phir numbers use todein
 
-**Simple v1:** service + Postgres `urls(short_code PK, long_url)`, DB sequence → Base62, PK lookup. Teeno FRs pure, par numbers todte hain: 500K reads/sec → cache; 180 TB → sharded KV; kai write servers, bina per-write coordination → range allocation; ~10B clicks/day → async log + OLAP.
+Live design ka sabse saaf tareeka: sabse simple cheez banao, phir Step 3 ke har number se use todo. Isse interviewer ko dikhta hai ki tum complexity tabhi lete ho jab koi asli requirement maange.
+
+**v1 — strawman.** Ek service Postgres `urls(short_code PK, long_url)` ke aage: create pe DB sequence se agli value lo, Base62 encode karo, insert; redirect pe primary-key lookup aur 302. Ye sach me teeno functional requirements pure karta hai aur ye bolna zaroori hai — low traffic pe yahi sahi design hai. Ab ise ek-ek number se todo:
+
+1. **500K reads/sec PK lookup ko todta hai.** Redirect kisi ke critical path pe hai aur DB ko 500K baar/sec 50 ms ke andar hit nahi kar sakte. → Aage **Redis read-through cache** lagao: 20% links 80% clicks laate hain, to chhota cache 90%+ redirects serve karta hai aur DB ko sirf misses dikhte hain.
+2. **180 TB single table ko todta hai.** 10 saal ki rows ek node pe nahi aayengi. → Source of truth **sharded KV store (Cassandra/DynamoDB), short_code pe partitioned** me daalo, kyunki har lookup pehle se code se hai — to sharding se koi scatter-gather nahi aata.
+3. **Kai write servers DB sequence ko todte hain.** Create path kai servers pe scale karo to ek global counter bottleneck aur SPOF ban jaata. → Har server ko coordinator (etcd/ZooKeeper) se ids ka **pre-allocated range** do; server apne local block se ids deta aur coordinator ko sirf tab (~5 baar/sec) call karta jab block khatam ho — collision-free, almost zero coordination.
+4. **10B clicks/day inline analytics ko todta hai.** Har redirect pe click row likhna redirect ka kaam double kar dega. → Har click **Kafka** pe daalo aur async consumer use **ClickHouse** me aggregate kare, poori tarah redirect path se bahar.
+
+Isi reasoning se ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -103,26 +114,20 @@ flowchart LR
   AN --> OL[("ClickHouse / OLAP")]
 ```
 
-**FR mapping:** FR1 → Write Service + range counter + DB. FR2 → Redirect Service + Redis + DB. FR3 → Kafka + Analytics consumer + ClickHouse.
+Ek structural choice jo pehle hi defend karne layak hai: **Write aur Redirect alag services hain.** Traffic 100:1 hai, to ye alag-alag scale karte hain, aur redirect ko create-path bugs se isolated rakhna hi us path pe 99.99% dilata hai jo sabse zyada maayne rakhta hai.
 
-**Har component kyun** (alternatives Step 10 me):
-- **Write aur Redirect alag:** 100:1 traffic, alag scale; redirect create bugs se isolated (99.99%).
-- **Range counter:** Write Service ki allocator library har 1000 ids pe ek `next range` → peak ~5 calls/sec.
-- **Redis:** 20% links = 80% traffic → 90%+ hit ratio.
-- **Kafka:** 2 consumer groups (analytics loader + abuse detection), 7-day replay (aggregation bug ke baad rerun).
+**Ek request ko diagram me chalao:**
+1. **Create.** Client → LB → Write Service. Write Service apni local range se agla id leta (etcd/ZooKeeper range counter ko sirf tab hit karta jab block khatam ho, ~5 calls/sec), use Base62 code me encode karta, phir `code → long_url` DB me `IF NOT EXISTS` ke saath insert karta — DB source of truth hai. Code wapas deta. Cache abhi nahi likhta; pehla reader use warm karta.
+2. **Redirect, cache hit.** Client → LB → Redirect Service → Redis. Hit pe turant `302 Location` deta aur DB chhua tak nahi — yahi 90%+ wala path hai jo p99 ko 50 ms ke neeche rakhta.
+3. **Redirect, cache miss.** Miss pe Redirect Service DB se `long_url` padhta, use Redis me `SET ... EX 24h` se wapas likhta, aur 302 deta. Missing codes short TTL se negative-cache hote, taaki bure codes ka toofan DB ko hammer na kare.
+4. **Analytics, async.** Wahi redirect ek click event Kafka pe daalta aur return ho jaata — analytics ka wait kabhi nahi karta. Consumer baad me Kafka ko ClickHouse me drain karta, to click volume redirect ka ek millisecond bhi nahi khata.
 
-**Flow (kaise behta hai):**
-1. **Create:** Client → LB → Write Service. Write Service apni local range se agla id leta (range khatam hone pe hi etcd/ZooKeeper range counter se naya block), id → Base62 code, phir DB me `IF NOT EXISTS` insert (source of truth). Code client ko wapas.
-2. **Redirect (cache hit):** Client → LB → Redirect Service → Redis cache. Hit → 302 Location turant, DB touch nahi.
-3. **Redirect (cache miss):** Redis miss → Redirect Service DB se `long_url` padhe → Redis me `SET ... EX 24h` → 302. Negative miss bhi short TTL cache.
-4. **Analytics (async):** har redirect ek click event Kafka me daalta (redirect ko block nahi karta). Analytics consumer events padh ke ClickHouse me likhta.
-
-**Kya kahan rehta hai:**
-- **DB (Cassandra / DynamoDB):** `short_code → long_url` ka source of truth, code pe sharded, 10 saal retention (~180 TB).
-- **Range counter (etcd / ZooKeeper):** per-server id ranges allot karta; sirf range refill pe hit (~5 calls/sec).
-- **Redis cache:** hot codes ka `code → long_url` (TTL 24h) + negative cache; 90%+ redirects yahin se.
-- **Kafka:** click events ka buffer, 2 consumer groups, 7-day replay.
-- **ClickHouse / OLAP:** aggregated click analytics (counts, country, day) — redirect path se bahar.
+**Kya kahan rehta hai, aur kyun:**
+- **DB (Cassandra / DynamoDB)** — `short_code → long_url` ka source of truth, code pe sharded, 10 saal me ~180 TB. Isliye chuna kyunki ekmaatra access pattern key lookup hai; KV store linear scale aur built-in sharding deta hai jaha Postgres me manual sharding karni padti.
+- **Range counter (etcd / ZooKeeper)** — har Write Service ko ids ka block deta aur sirf refill pe hit hota (~5 calls/sec). Ye isliye hai ki id generation har write pe coordinate kiye bina collision-free rahe.
+- **Redis cache** — hot codes ka `code → long_url` (TTL 24h) + negative cache. Isliye yahan hai kyunki reads 500K/sec hain aur sub-50 ms chahiye; 20% links 80% traffic laate, to hit ratio 90%+.
+- **Kafka** — click-events buffer, do consumer groups (analytics loader + abuse detection) ko feed karta, 7-day replay taaki aggregation bug re-run ho sake. Yahi 10B clicks/day ko redirect path se door rakhta.
+- **ClickHouse / OLAP** — aggregated analytics (counts, country, day). Columnar store kyunki queries billions rows pe badi aggregations hain, jo main DB ko kuchal dengi.
 
 ## Step 7: Main flow: create aur redirect
 
@@ -150,15 +155,24 @@ sequenceDiagram
   R-->>U: 302 Location longUrl
 ```
 
-## Step 8: Data model & DB choice
+## Step 8: Data model & DB choice — store access pattern se chuno
+
+"Mujhe kaunsa DB pasand hai" se mat shuru karo. Access patterns likho, aur har ek se sahi store apne aap niklega:
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| URL mapping (`code → long_url`) | `short_code` se point lookup, no joins, 180 TB | **DynamoDB / Cassandra**, PK `short_code` | huge scale pe single-key reads; built-in sharding aur shard key hi lookup key hai |
+| Hot `code → long_url` | 500K reads/sec, sub-50 ms, mostly hot subset | **Redis** (TTL 24h) + negative cache | in-memory speed; 90%+ serve karta jo warna DB kuchal deta |
+| Click events | ~500K appends/sec, day/country se aggregate | **Kafka → ClickHouse** | append firehose phir columnar aggregation; hot path pe kabhi query nahi |
 
 ```sql
 urls(short_code PK, long_url, user_id, created_at, expires_at)
 -- custom alias bhi isi table me, short_code = alias
 ```
 
-- Ek hi access pattern: **short_code se lookup**, joins/transactions nahi → **DynamoDB/Cassandra**, partition key `short_code`.
-- Conditional write (`IF NOT EXISTS` / `attribute_not_exists`) → custom alias uniqueness.
+Mapping ka theek ek access pattern hai — **short_code se lookup**, bina joins ya multi-row transactions — isliye KV store fit hai aur iska partition key `short_code` hai. Custom-alias uniqueness conditional write (`IF NOT EXISTS` / `attribute_not_exists`) se enforce hoti, taaki do creators same alias claim na kar sakein.
+
+**Sab kuch ek DB me kyun nahi?** Mapping store 100M writes/day aur ek dashak me 180 TB leta — Postgres pe tum kuch mahino me haath se sharding karoge, aur us pe tumhe joins ya ad-hoc queries chahiye hi nahi, isliye KV store uska natural ghar hai. Click stream ek alag shape hai: ~500K append-only events/sec jinhe hum sirf aggregate ke roop me padhte hain, jo ClickHouse ka kaam hai, mapping store ka nahi. Aur Redis reads ke aage baithta hai kyunki wo 500K baar/sec hote hain aur sub-50 ms hone chahiye — jo latency disk store de hi nahi sakta. Har store apni jagah ek access pattern ke shape aur volume se kamata hai.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
@@ -250,7 +264,7 @@ urls(short_code PK, long_url, user_id, created_at, expires_at)
 
 ## 2-minute recap (interview se pehle ye padho)
 
-> 100:1 read-heavy; v1 (service + Postgres) ko 500K reads/sec aur 180 TB todte hain. Code: range allocation (etcd/ZooKeeper se 1000 ids ka block → Base62, 7 chars = 3.5T), collision nahi, alag KGS nahi. DynamoDB/Cassandra, key short_code. 302 taaki analytics/expiry kaam karein. Read: local cache → Redis → DB + negative caching. Alias: conditional insert; expiry: `expires_at` + DB TTL. Clicks (~120K/sec) Kafka → ClickHouse async.
+> Ye 100:1 read-heavy system hai, isliye poora design read path ke aas-paas mudta hai. Naive v1 (ek service + Postgres) tab tak theek jab tak 500K reads/sec aur 180 TB use na todein. Codes range allocation se aate — har server etcd/ZooKeeper se 1000 ids ka block leta aur Base62 encode karta (7 chars = 3.5T, 365B rows se zyada) — jo collision-free hai, almost zero coordination, aur alag key-gen service nahi chahiye. Mapping DynamoDB/Cassandra me short_code se keyed, ekmaatra access pattern. Redirect 302 se, 301 se nahi, taaki analytics aur expiry chalte rahein. Reads local cache → Redis → DB, negative caching ke saath taaki bure codes DB ko hammer na karein. Alias conditional insert se; expiry `expires_at` + DB TTL. ~120K clicks/sec Kafka se ClickHouse me, poori tarah redirect path se bahar.
 
 ## Checklist
 

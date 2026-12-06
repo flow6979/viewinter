@@ -10,9 +10,9 @@ askedAt: [Amazon, Flipkart, Walmart, Myntra, Meesho, Shopify]
 
 # Design E-commerce Inventory & Orders (Amazon / Flipkart)
 
-**In one line:** browse → cart → checkout. Core challenge: **no oversell**, and consistent data across order, payment, inventory and shipping services.
+**In one line:** a user browses the catalog, adds to cart, and checks out. The whole problem lives in two promises: **the same unit is never sold twice (no oversell)**, and the data stays consistent as an order moves across separate order, payment, inventory and shipping services — none of which share a database.
 
-**What the interviewer checks in this question:** read path (catalog, search, cache) vs write path (inventory, orders), reservation with TTL, oversell prevention, saga + compensation, outbox, where eventual vs strong.
+**What the interviewer is really testing:** can you tell apart a read path that wants speed and availability (catalog, search, "in stock" badge) from a write path that wants correctness (inventory, orders) — and then wire up reservation-with-TTL, an oversell guard, a saga with compensations, and the outbox pattern, choosing eventual vs strong consistency deliberately at each point.
 
 ---
 
@@ -50,13 +50,15 @@ askedAt: [Amazon, Flipkart, Walmart, Myntra, Meesho, Shopify]
 
 ## Step 3: Estimation (only what changes the design)
 
-- 50M DAU × 20 views = **1B reads/day ≈ 12K QPS**, peak 5x ≈ 60K → cache + CDN.
-- Orders 5M/day ≈ **60/sec**, 10x on sale day ≈ 600/sec → one Postgres primary. **No sharding yet.**
-- Catalog 100M SKUs × 5KB ≈ **500 GB** → Postgres + Elasticsearch for search.
-- ~5 events/order → peak **~3K events/sec** → managed queue, not Kafka.
-- Hot SKU (new iPhone): thousands of writes/sec on one row → **the real problem is contention**.
+The numbers split cleanly into "reads are large but easy" and "writes are small but hard" — and that split is the whole design.
 
-> **Say:** "Two hard parts: read scale (cache) and hot SKU contention (conditional update + reservation)."
+- **Reads are huge, so the read path is cache + CDN.** 50M DAU × ~20 views is **1B reads/day, ~12K QPS, ~60K at a 5x peak**. That's far too much to serve from the primary DB, but product pages barely change, so a **cache + CDN** in front of Postgres handles it and keeps p99 under 200ms.
+- **Writes are tiny, so no sharding yet.** Orders are ~5M/day, only **~60/sec, ~600/sec even on a 10x sale day** — a single Postgres primary handles that comfortably. Resist the urge to shard; you'd add complexity the numbers don't justify.
+- **Catalog is large but static.** 100M SKUs × ~5KB ≈ **500 GB**, which fits Postgres fine for the source of truth, with **Elasticsearch** alongside for full-text search and facets.
+- **The event volume is modest, which rules Kafka out.** ~5 domain events per order is only **~3K events/sec at peak** — a managed queue (SNS/SQS) with per-consumer retries and DLQ is the right fit; Kafka's replay and 100K/sec throughput would be over-engineering here.
+- **The real enemy isn't throughput, it's contention.** A hot SKU (a new iPhone launch) draws thousands of checkout writes/sec onto a *single inventory row*. Average load is trivial; the fight is serialising writes on that one row without overselling.
+
+> **Say:** "There are only two hard parts here: read scale, solved by caching, and hot-SKU contention, solved by an atomic conditional update plus reservation."
 
 ## Step 4: Core entities
 
@@ -99,7 +101,16 @@ POST   /orders/{orderId}/cancel                       → status
 
 ## Step 6: High-level design
 
-**Simple v1:** app → one Postgres, checkout = one txn (conditional UPDATE + order insert). Add-ons: **60K read QPS** → Redis + CDN, **search over 100M SKUs** → Elasticsearch, **cart 99.99% writable** → DynamoDB, **external payment + shipping** → saga + outbox + queue.
+Start with one database and one transaction, then let each requirement force a piece out of it.
+
+**v1 — the strawman.** A single app server talks to one Postgres, and checkout is one local transaction: a conditional UPDATE to reserve stock plus an order insert. For a small store this is correct and simple — and admitting that is a plus, because it's genuinely right until the numbers grow. Then each requirement breaks it:
+
+1. **60K read QPS would melt the primary.** Catalog reads swamp the DB that also serves checkout. → Put **Redis + CDN** in front for product detail, so the write-critical primary is left alone.
+2. **Full-text search over 100M SKUs is slow in SQL.** → Index the catalog into **Elasticsearch** for typo-tolerant search and facets.
+3. **The cart must stay writable at 99.99%.** If it shared the orders DB, an orders-DB blip would stop people adding to cart. → Move carts to **DynamoDB** (per-user key, always-writable, TTL), isolated from everything else.
+4. **Payment and shipping are external and multi-step.** A single transaction can't span an external payment gateway. → Make the **Order Service** a **saga orchestrator**, and emit domain events reliably with the **outbox pattern** over **SNS/SQS** so a DB commit and its event are atomic.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -121,15 +132,15 @@ flowchart LR
   WMS["Warehouse WMS"] -- "SQS" --> INV
 ```
 
-**Why each component:**
-- **Redis + CDN:** 60K QPS, p99 < 200ms; replicas get high tail latency.
-- **Elasticsearch:** full-text + typos + facets on 100M SKUs; Postgres is slow.
-- **Catalog Postgres (JSONB):** 500GB, few writes; no document store needed.
-- **Cart DynamoDB:** 99.99% writable (AP), per-user KV, TTL. Redis eviction loses carts.
-- **Order Service:** saga orchestrator + state machine.
-- **Inventory Service (separate):** source of truth, 2 writers (checkout + WMS), hot row isolated.
-- **Outbox + SNS/SQS:** DB write + event atomic; ~3K/sec, per-consumer retries + DLQ → **not Kafka** (that is for replay or ~100K/sec).
-- **WMS → SQS:** stock changes (inward, damage, returns) with retries.
+**Why each component exists:**
+- **Redis + CDN:** absorbs the 60K read QPS at p99 < 200ms; read replicas alone would show a high tail under that load and still burden the primary.
+- **Elasticsearch:** gives full-text search, typo tolerance and facets over 100M SKUs — queries Postgres is slow at.
+- **Catalog Postgres (JSONB):** the ~500GB catalog is large but write-light and relational, so JSONB in Postgres covers it; a separate document store would buy nothing.
+- **Cart DynamoDB:** the cart needs 99.99% write availability (AP), is a pure per-user key with a TTL, and must survive independently — Redis eviction would silently drop carts, so a durable KV store is the right home.
+- **Order Service:** owns the saga orchestration and the order state machine — one place that knows where every order is.
+- **Inventory Service (separate):** the stock source of truth, with two writers (checkout and the warehouse WMS); isolating it keeps the hot-SKU contention contained in one service.
+- **Outbox + SNS/SQS:** makes the DB write and its event atomic (no dual-write hole), and at only ~3K/sec a managed queue with per-consumer retries and DLQ fits — **not Kafka**, which earns its place only at replay-heavy or ~100K/sec scale.
+- **WMS → SQS:** the warehouse feeds stock changes (inward, damage, returns) in with retries, as the inventory's second writer.
 
 **Flow (how it moves):**
 1. **Browse (read):** Client → Gateway → **Catalog + Search Service**. A search query → **Elasticsearch**; product detail → first **Redis cache + CDN** (hit → p99 < 200ms), on miss read from **Catalog Postgres** and populate the cache.
@@ -173,6 +184,16 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+The access pattern decides the store, and here the write path and read path want opposite things.
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Inventory, orders, reservations | atomic conditional updates, unique constraints, correctness | **Postgres** | ACID is exactly what "no oversell" needs |
+| Catalog detail | read-heavy, write-light, relational + JSONB attrs | **Postgres + Redis/CDN** | small, relational source of truth; cache the hot reads |
+| Search | full-text, typos, facets over 100M SKUs | **Elasticsearch** | SQL can't do this fast |
+| Cart | per-user KV, always writable, expiring | **DynamoDB** (TTL) | AP, isolated, survives restarts |
+| Domain events | fan-out to shipping/search/notifications | **Outbox → SNS/SQS** | atomic with the DB write, per-consumer DLQ |
+
 ```sql
 inventory(sku_id, warehouse_id, total INT, reserved INT, version INT,
           PRIMARY KEY(sku_id, warehouse_id), CHECK (reserved <= total))
@@ -183,7 +204,9 @@ order_items(order_id, sku_id, qty, price)
 outbox(id PK, aggregate_id, event_type, payload JSON, created_at, published BOOL)
 ```
 
-- Postgres: ACID, conditional updates, unique constraints. `CHECK` + conditional `WHERE` = DB-level oversell guard. Shard on `sku_id` later.
+The heavy lifting is done by Postgres constraints: the `CHECK (reserved <= total)` plus the conditional `WHERE` on the reserve statement form a **DB-level oversell guard** that holds even if the application logic has a bug. The `UNIQUE` constraints on `payment_id` and `idempotency_key` make retries safe. When write volume eventually outgrows one primary, the natural shard key is `sku_id`.
+
+**Why not just one Postgres for everything?** Inventory and orders *must* be ACID Postgres — oversell is a correctness failure, not a tolerable staleness. But forcing the catalog's 60K read QPS and the always-writable cart onto that same primary would couple a correctness-critical write path to a traffic-heavy read path: a catalog read storm could starve checkout, and an orders-DB blip would block adding to cart. So we deliberately split — Postgres for the strongly-consistent write core, Redis/CDN and Elasticsearch for the eventual read path, DynamoDB for the independent cart — and accept running several stores in exchange for isolating failures.
 
 ## Step 9: Deep dives (where the interviewer will push)
 
@@ -204,15 +227,13 @@ WHERE sku_id = :sku AND warehouse_id = :wh AND total - reserved >= :qty;
 **Trade-off:** hot SKU writes serialize on one row: correctness vs throughput.
 
 ### 9.2 Reservation with TTL: reserve → confirm → release
-**NFR:** no oversell + stock not blocked for nothing.
-- **Reserve:** `reserved += qty`, `HELD`, `expires_at = now + 15 min`.
-- **Confirm** (paid): `CONFIRMED`, `total -= qty`, `reserved -= qty`.
-- **Release** (payment fail / cancel / TTL): `reserved -= qty`, `RELEASED`.
-- **TTL:** sweeper every minute on `WHERE status = 'HELD' AND expires_at < now()`, or an SQS delay message (max 15 min).
-- Late payment after release → re-reserve, else **auto refund**.
-- No reserve in the cart: carts sit for weeks.
+**NFR:** no oversell, but without blocking stock that nobody buys.
 
-**Trade-off:** for up to 15 min, stock shows "out of stock" that may never sell.
+The problem is the payment window: between "I clicked buy" and "payment succeeded" the stock must be held for *this* user, yet if they abandon, it has to come back automatically. A three-state reservation solves it. On checkout we **reserve** — `reserved += qty`, status `HELD`, `expires_at = now + 15 min`. On successful payment we **confirm** — status `CONFIRMED`, and move the units out of circulation for good (`total -= qty`, `reserved -= qty`). On payment failure, cancel, or TTL expiry we **release** — `reserved -= qty`, status `RELEASED`, and the unit is sellable again.
+
+The release-on-TTL is driven either by a sweeper that runs every minute over `WHERE status = 'HELD' AND expires_at < now()`, or by an SQS delay message (max 15 min). A crucial reason to reserve only at checkout and **never in the cart** is that carts sit untouched for weeks — reserving there would freeze inventory for nothing. The one tricky case is a payment that lands *after* we already released: we re-reserve if stock is still available, otherwise we **auto-refund** rather than oversell.
+
+**Trade-off:** for up to 15 minutes a unit can read "out of stock" even though that checkout may never complete — we accept briefly under-selling to guarantee we never over-sell.
 
 ### 9.3 Order state machine + saga
 **NFR:** durability, no order/payment stuck midway.
@@ -246,19 +267,20 @@ Saga (Order Service is the orchestrator):
 **Trade-off:** intermediate states (reserved, unpaid) are visible; compensation code instead of atomicity.
 
 ### 9.4 Outbox + events, inventory sync, search updates
-**NFR:** no event lost + badge fresh within seconds.
-- **Dual write:** DB saved, publish fails → shipping never knows. **Outbox:** same txn updates `orders` + inserts an `outbox` row. Relay (~1 sec poller or Debezium CDC) → SNS → each consumer's SQS queue.
-- **Warehouse sync:** WMS events (`STOCK_INWARD`, `DAMAGED`, `RETURN_RESTOCKED`) via SQS, `total += x`, event id dedupe. Nightly **reconciliation**: physical count vs DB, alert/adjust on mismatch.
-- **"In stock" badge:** `StockChanged` → ES update + Redis invalidate, only on a **threshold cross** (in stock ↔ out of stock ↔ "only 3 left"), else a write storm.
+**NFR:** no event is ever lost, and the badge is fresh within seconds.
 
-**Trade-off:** at-least-once → every consumer dedupes by event id.
+The danger is the **dual-write**: if you commit the order to the DB and *then* publish an event, a crash in between leaves shipping never knowing the order exists. The **outbox pattern** closes that gap — the same transaction that updates `orders` also inserts an `outbox` row, so the event is as durable as the order itself. A relay (a ~1-second poller, or Debezium reading the CDC log) then forwards outbox rows to SNS, which fans them to each consumer's own SQS queue.
+
+Stock also flows *in* from the warehouse: WMS events (`STOCK_INWARD`, `DAMAGED`, `RETURN_RESTOCKED`) arrive over SQS and apply `total += x`, deduped by event id. Because physical reality and the DB can still drift, a nightly **reconciliation** compares the warehouse's physical count against the DB and alerts or adjusts on a mismatch. The "in stock" badge updates off `StockChanged` events (ES update + Redis invalidation), but only when stock **crosses a threshold** (in stock ↔ out of stock ↔ "only 3 left") — firing on every single decrement would be a write storm for no user-visible gain.
+
+**Trade-off:** the queue is at-least-once, so every consumer must dedupe by event id.
 
 ### 9.5 Badge eventual, checkout strong
-**NFR:** page < 200ms + no oversell.
-- CQRS: read model (ES/cache badge) seconds stale; write model (Inventory DB conditional update) = final truth.
-- Reserve fails → "Sorry, it just went out of stock".
+**NFR:** product page < 200ms *and* no oversell — two goals that normally pull apart.
 
-**Trade-off:** occasional "out of stock" at checkout, in return for a fast page.
+The resolution is CQRS: use two models with different consistency. The **read model** — the "in stock" badge served from Elasticsearch and the cache — is allowed to be a few seconds stale, which is what lets the page stay fast at 60K QPS. The **write model** — the conditional UPDATE on the Inventory DB at checkout — is the final source of truth and is strongly consistent. The badge is a hint, not a promise; the promise is only made at reserve time. So the honest failure mode is that reserve occasionally fails on a SKU the badge still showed as available, and the user sees "Sorry, it just went out of stock."
+
+**Trade-off:** a rare "out of stock" surprise at checkout, in exchange for a product page that never waits on the strongly-consistent inventory row.
 
 ## Step 10: Decision table (what we chose, why, what we did not)
 

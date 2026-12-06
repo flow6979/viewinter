@@ -39,21 +39,23 @@ askedAt: [Google, Amazon, Stripe, Microsoft, Uber, Razorpay]
 
 **Out of scope:** L3/L4 DDoS (CDN/WAF), billing quotas, usage dashboard.
 
-**Non-functional (in priority order)**
-1. **Latency:** check p99 < 2 ms, else every API slows down
-2. **Availability:** API keeps working even if the limiter is down (99.99%)
-3. **Accuracy:** atomic per key; ~1–5% over the limit is fine for multi-region/hot keys
-4. **Scale:** 1M QPS, ~300M keys, small state per key
+**Non-functional — in priority order.** The order here is the whole design, because a limiter sits on every request:
+1. **Latency.** The check runs before every single API call, so its p99 < 2 ms — any slower and you've just added that tax to the entire product's latency. This is why the check must be one round trip, not a multi-step read-modify-write.
+2. **Availability.** The API must keep serving (99.99%) even when the limiter is down. A rate limiter must never become the thing that takes the whole API offline — which is what forces the fail-open stance below.
+3. **Accuracy.** Per-key counting must be atomic (no two servers both "spending" the last token), but ~1–5% over the limit is acceptable for multi-region and hot keys — perfect global accuracy would cost cross-region round trips we can't afford.
+4. **Scale.** 1M QPS, ~300M keys, tiny state per key — large enough that the counter can't live in one process and must be a sharded in-memory store.
 
-**CAP choice:** AP. On a Redis/network partition, allow (fail-open), give up a little exactness. Exception: fail-closed for login/OTP.
+**CAP choice:** AP. On a Redis or network partition we allow the request (fail-open) and give up a little exactness, because blocking real users to enforce a limit is the worse failure. The one exception is login/OTP, where we fail-closed — there, letting brute-force through is worse than a brief outage.
 
 ## Step 3: Estimation (only what changes the design)
 
-- 1M req/sec → **1M Redis ops/sec** (one Lua call per check). ~100K ops/sec per node → **~10–20 shards**.
-- Keys: 100M users × ~3 rules = 300M; state 2 fields (~50 bytes) → **~15 GB**, fits easily in a Redis cluster.
-- Latency: gateway → Redis in the same AZ ~0.5ms → one round trip only.
+Each number here exists to settle one design question.
 
-> **Say:** "One Redis round trip → one atomic Lua script. 1M QPS → ~15 shards, consistent hashing."
+- **Op volume forces sharding.** 1M req/sec means **1M Redis ops/sec**, because each check is one Lua call. A single Redis node does ~100K ops/sec, so we need **~10–20 shards** — the counter can't be one node, and we shard by key so each client stays on one shard.
+- **State size says this is cheap to hold in memory.** 100M users × ~3 rules ≈ 300M keys, each just 2 fields (~50 bytes) ≈ **~15 GB**. That fits comfortably in a Redis cluster, so memory is not the constraint — throughput and latency are. Good to say: we're not storage-bound, we're round-trip-bound.
+- **Latency sets the topology.** Gateway → Redis in the same AZ is ~0.5 ms, which fits the < 2 ms budget *only if* it's a single round trip. That's the hard constraint that rules out any algorithm needing multiple reads or a lock — hence one atomic Lua script.
+
+> **Say:** "It's round-trip-bound, not storage-bound: one atomic Lua call per check, ~15 shards by key at 1M QPS. The 15 GB of state is trivial."
 
 ## Step 4: Core entities
 
@@ -90,9 +92,16 @@ PUT  /rules/{ruleId}  {endpoint, keyType, capacity, refillPerSec}
 
 > **Say:** "Send `Retry-After` with 429 so clients back off and we avoid a retry storm."
 
-## Step 6: High-level design
+## Step 6: High-level design — start naive, then let the requirements break it
 
-**Simple v1:** one gateway, in-memory token buckets, rules in a config file; meets all three FRs. 1M QPS = many gateways → N gateways = N x the limit → shared state (Redis). "Without a deploy" → rules in a DB.
+Build the simplest limiter that works, then let each requirement break it. That keeps the design honest about why shared state and a rules DB are even needed.
+
+**v1 — the strawman.** A single API gateway with in-memory token buckets and rules hard-coded in a config file. At one gateway this actually enforces limits correctly — and that's worth saying, because it names exactly what we lose when we scale. Now break it:
+
+1. **1M QPS needs many gateways, and in-memory state multiplies the limit.** Run N gateways and each keeps its own bucket, so a "100/min" rule effectively becomes N × 100/min — the limit is meaningless. → Move the counter to **shared state in a Redis Cluster**, keyed by `rl:{rule}:{client}`, so every gateway decrements the *same* bucket.
+2. **The shared counter must stay correct under concurrency.** Two gateways reading the same bucket at once can both think a token is free. → Do refill + check + decrement in **one Lua script**; Redis is single-threaded, so the whole thing is atomic in a single round trip (which also respects the < 2 ms budget).
+3. **"Change rules without a deploy" breaks the config file.** Editing a file and redeploying to change a limit is too slow. → Put rules in **Postgres** behind an admin API, and have each gateway **poll every 30s** into a local cache — so rule changes propagate without a deploy and the check path still makes zero extra calls.
+4. **A bad rule can silently 429 real users.** → Emit every decision (allow/429 + rule id) to **metrics**, so a wrong rule or a spike is visible immediately.
 
 ```mermaid
 flowchart LR
@@ -106,23 +115,19 @@ flowchart LR
   G -- "metrics" --> M["Metrics and alerts"]
 ```
 
-**FR mapping:** FR1 → Rules admin API + Postgres + gateway poll. FR2 + FR3 → gateway middleware + Redis.
+The structural choice to defend: the limiter lives as **gateway middleware**, not a per-service library or a client check. One enforcement point means bad traffic is stopped before it reaches any backend, and the rule logic can't drift between services or be bypassed by an untrusted client.
 
-**Why each component** (gateway, Redis: see Step 10):
-- **Rules DB, gateways poll:** a few thousand rules, rarely change; 30 sec poll + local cache → zero extra calls on the check path.
-- **Metrics:** how many 429s, from which rule → catch a wrong rule fast.
+**Walk one request through it:**
+1. **Rules load (background).** The admin API writes a rule change to Postgres; each gateway polls every 30s and refreshes its local cache. This is deliberately off the check path — a request never waits on Postgres.
+2. **Allowed.** Client → LB → API Gateway. The gateway matches the rule from its local cache, then runs the one Lua script (refill + check + decrement) atomically against the Redis Cluster key `rl:{rule}:{client}`. Tokens remain → it forwards to the backend and returns the remaining quota in the response headers. That's the whole hot path: one in-memory rule match plus one Redis round trip.
+3. **Rejected.** If the script returns `allowed=false`, the gateway returns `429 + Retry-After` itself and the backend is never touched — which is the point of enforcing at the edge.
+4. **Observability.** Every decision (allow or 429, with the rule id) is emitted to metrics, so a mis-configured rule or an attack shows up on a dashboard right away.
 
-**Flow (how it moves):**
-1. **Rules load:** the Rules admin API writes changes to Postgres; each gateway polls every 30s and refreshes its local cache. No DB call on the check path.
-2. **Allowed:** Client → LB → API Gateway. The gateway matches the rule from its local cache, then runs one Lua script (refill + check + decrement) atomically against Redis Cluster on `rl:{rule}:{client}`. Tokens left → forward to Backend services, remaining quota in the headers.
-3. **Rejected:** if Lua returns `allowed=false` the gateway returns `429 + Retry-After` directly, never reaching the backend.
-4. **Observability:** every decision (allow/429, rule id) goes to Metrics; a wrong rule or spike shows up immediately.
-
-**What lives where:**
-- **Redis Cluster:** per-key bucket state (`tokens`, `last_refill_ts`), sharded by key, hot and short-lived; no durability needed.
-- **Rules DB (Postgres):** source of truth for rules (capacity, refill rate, scope); small, rarely changes, audited.
-- **Gateway local cache:** a copy of the rules, refreshed by the 30s poll — keeps the check path to one round trip.
-- **Metrics/alerts:** 429 counts and per-rule breakdown.
+**What lives where, and why:**
+- **Redis Cluster** — per-key bucket state (`tokens`, `last_refill_ts`), sharded by key. It's here because the state is hot, tiny, and read-modified on every request, and Redis gives atomic (single-threaded Lua) updates in sub-millisecond time. No durability needed — a restart just means limits run loose for a few seconds.
+- **Rules DB (Postgres)** — the source of truth for rules (capacity, refill rate, scope). Relational and audited because rules are few, change rarely, and we want a change history; none of that needs Redis-level speed.
+- **Gateway local cache** — a copy of the rules refreshed by the 30s poll. It exists purely to keep the check path to a single round trip instead of two (rule lookup + counter).
+- **Metrics/alerts** — 429 counts and a per-rule breakdown, the early-warning system for a bad rule.
 
 ## Step 7: Main flow: checking one request
 
@@ -144,7 +149,14 @@ sequenceDiagram
   G-->>C: 429 with Retry-After
 ```
 
-## Step 8: Data model & DB choice
+## Step 8: Data model & DB choice — pick the store from the access pattern
+
+There are two completely different data shapes here, and that split is the whole answer:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Bucket state (`tokens`, `last_refill`) | read-modify-write on **every request**, 1M/sec, sub-ms, atomic | **Redis Cluster** (HASH + TTL) | in-memory speed, single-threaded atomic Lua, native expiry for idle keys |
+| Rules (capacity, refill, scope) | read rarely (30s poll), changed by admins, audited | **Postgres** | relational, small, needs a change history; speed is irrelevant here |
 
 ```text
 Redis HASH  rl:{rule_id}:{client_id}
@@ -156,8 +168,7 @@ Rules table (Postgres)
   rules(id PK, endpoint, method, key_type, tier, capacity, refill_per_sec, enabled, updated_at)
 ```
 
-- **Redis:** small, hot state updated every request; no durability needed (restart → limit loose for a few sec).
-- **Postgres** for rules: few, rarely change, need an audit trail.
+**Why not one database for both?** Because the two have opposite requirements. Bucket state is written on *every* request — 1M atomic updates/sec with a sub-millisecond latency budget and no durability requirement, which is exactly what in-memory Redis is for and exactly what a durable disk-backed DB is terrible at (a disk write per request would blow the latency budget instantly). Rules are the mirror image: a handful of rows, read from a local cache every 30s, changed occasionally by a human, where you *do* want relational structure and an audit trail and you *don't* care about latency. Forcing both into one store would mean either paying disk latency on the hot path or giving up durability and audit on the rules — so each goes to the store that matches its access shape.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
@@ -255,7 +266,7 @@ Rules table (Postgres)
 
 ## 2-minute recap
 
-> Gateway middleware + token bucket (`tokens`, `last_refill`). Redis Cluster, key `rl:{rule}:{client}`. Refill + check + decrement in one Lua script, time from Redis `TIME`. Rules in Postgres, 30 sec poll. Reject → 429 + `Retry-After`. Redis down → fail-open + local fallback; login/OTP fail-closed. Multi-region: per-region quota. Hot clients: local token batching.
+> The limiter is gateway middleware, so bad traffic dies at the edge. It uses a token bucket (`tokens`, `last_refill`) because that allows bursts while holding the average down, in just two fields. State lives in a Redis Cluster keyed by `rl:{rule}:{client}`, and refill + check + decrement run in one atomic Lua script (time taken from Redis `TIME` to dodge clock skew) — one round trip, which is what keeps the check under 2 ms. Rules sit in Postgres and gateways poll them every 30s into a local cache, so changes ship without a deploy. Over the limit → 429 + `Retry-After` so clients back off. If Redis is down we fail-open with a local fallback (availability wins), except login/OTP which fail-closed (security wins). Multi-region uses per-region quotas to avoid cross-region latency, and hot clients are handled by batching tokens locally — both trade ~1–5% exactness for far less Redis load.
 
 ## Checklist
 

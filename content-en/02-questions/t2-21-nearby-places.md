@@ -10,13 +10,15 @@ askedAt: [Google, Amazon, Uber, Swiggy, Zomato]
 
 # Design Yelp / Nearby Places (Proximity Service)
 
-**In one line:** find restaurants/shops near the user ("coffee shops within 2km"), ranked by distance + rating. Business data **rarely changes**, searches happen **a lot**.
+**In one line:** given a user's location, find businesses near them ("coffee shops within 2km"), ranked by distance and rating. The whole interview turns on one asymmetry: **the business data barely changes, but searches are enormous and read-heavy (~1000:1)** — so the design is really "how do I make a geospatial read path absurdly fast and cheap, and push every update off the hot path."
 
-**What the interviewer checks in this question:** geospatial index (geohash vs quadtree), read-heavy caching, radius expansion, ranking.
+**What the interviewer is really testing:** can you pick and justify a geospatial index (geohash vs quadtree), handle the cell-boundary and sparse-area problems, make the read path lean on in-memory indexes and caches, and recognise that because data is static you can batch-build the index instead of streaming updates in real time.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
+
+The make-or-break clarification here is how static the data is and whether this is Yelp-style (fixed businesses) or Uber-style (moving cars) — they need completely different indexes. Each answer below changes the architecture, so ask before you draw:
 
 | You ask | Typical answer | Effect on design |
 |---|---|---|
@@ -39,23 +41,25 @@ askedAt: [Google, Amazon, Uber, Swiggy, Zomato]
 
 **Out of scope:** moving objects (Uber), photo pipeline, personalization, booking/ordering.
 
-**Non-functional (in priority order)**
-1. **Availability:** search 99.99% (stale is fine, an error is not)
-2. **Latency:** search p99 < 200ms (index lookup < 10ms)
-3. **Scale:** 100M DAU, peak ~20K search QPS, search:write ~1000:1
-4. **Freshness:** new/updated business within 24 hours, rating within ~10 min
-5. **Durability:** an acked review is never lost
+**Non-functional — in priority order.** This order reflects the read-heavy, static-data nature of the problem, so state it deliberately:
+1. **Availability first.** Search must be 99.99% up; serving a slightly stale index is fine, returning an error is not. Because the data is static, "serve the old copy" is a free, correct fallback — which is why availability outranks freshness.
+2. **Latency.** Search p99 < 200ms end-to-end, with the index lookup itself < 10ms. This is the budget that forces the index into memory rather than a DB geo-query.
+3. **Scale.** 100M DAU, peak ~20K search QPS, and a search:write ratio around 1000:1 — the ratio that tells you to optimise reads ruthlessly and treat writes as cheap.
+4. **Freshness.** A new or updated business appearing within 24 hours is fine, ratings within ~10 min. These loose bounds are a gift: they let you batch-build the index nightly instead of streaming CDC.
+5. **Durability.** An acked review is never lost — the one place correctness matters more than speed, so it lands on the Postgres primary.
 
-**CAP choice:** search is **AP** (serve the old index, do not fail). Review writes on the Postgres primary are **consistent** (one review per user per business, unique constraint).
+**CAP choice:** search is **AP** — if the freshest index is unavailable, serve the last good one rather than failing, which is safe precisely because businesses are static. Review writes go to the Postgres primary as **consistent** operations (a unique constraint enforces one review per user per business).
 
-## Step 3: Estimation (only what changes the design)
+## Step 3: Estimation — only the numbers that change the design
 
-- 100M DAU × 5 searches = 500M/day ≈ **~6K QPS avg, peak ~20K QPS**.
-- 200M × ~1KB = **200GB** business data. Geo index `(id, lat, long, geohash)` ≈ 200M × ~30B = **~6GB** → **fits in one machine's memory**.
-- Writes: ~100K business updates/day (~1 QPS). Reviews ~1M/day ≈ **~12 writes/sec**, ~1KB → ~0.4TB/year. One Postgres primary is enough; no Kafka/sharding.
-- Top 20 details per search: 20K × 20 = **~400K lookups/sec** at peak → not on the DB, business cache.
+Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
 
-> **Say:** "Index ~6GB → in memory + replicas. Shard nothing; only a cache for detail lookups."
+- **The search volume rules out a DB geo-query on the hot path.** 100M DAU × ~5 searches = 500M/day ≈ **~6K QPS average, ~20K QPS at peak**. Twenty thousand 2D geo range queries per second would blow a relational DB's p99 — so the search path can't touch the DB.
+- **The whole geo index fits in RAM — this is the key realisation.** 200M businesses × ~1KB of full detail is **~200GB**, but the *index* needs only `(id, lat, long, geohash)` ≈ 200M × ~30B = **~6GB**. That fits in one machine's memory, which means you don't shard the index at all — you replicate it, and every search is an in-memory lookup under 10ms.
+- **Writes are tiny, so no queue or sharding is justified.** ~100K business updates/day is **~1 QPS**; reviews at ~1M/day is **~12 writes/sec** (~1KB each, ~0.4TB/year). A single Postgres primary handles that comfortably — bringing in Kafka or sharding here would be solving a problem you don't have.
+- **Detail hydration is the real read-fan-out, so it needs a cache.** Returning the top 20 per search is 20K × 20 = **~400K detail lookups/sec** at peak. That must come from a Redis business cache, not the DB.
+
+> **Say:** "The index is only ~6GB so it lives in memory and I just replicate it — nothing is sharded. The only cache I add is for the ~400K/sec detail lookups."
 
 ## Step 4: Core entities
 
@@ -87,10 +91,16 @@ GET  /businesses/{id}/reviews?cursor=...
 
 ## Step 6: High-level design
 
-**Simple v1:** app → one Business Service → Postgres (PostGIS / geohash index); search, detail, reviews all from one DB. Meets the FRs. Where it breaks:
-- **20K search QPS** of 2D geo queries breaks DB p99 → in-memory geo index in a separate Search Service
-- **400K detail lookups/sec** → Redis business cache
-- Reviews are only ~12 writes/sec → stay in Postgres
+The clearest way to design this live is to build the simplest thing that works, then let each number knock it over.
+
+**v1 — the strawman.** One Business Service backed by Postgres (PostGIS or a geohash column) serves search, detail, and reviews from the same DB. This genuinely works at low traffic and is the right starting point. Now break it, one number at a time:
+
+1. **20K QPS of 2D geo range queries breaks the DB's p99.** → Lift the search out of the DB entirely: a stateless **Location Search Service** that holds the ~6GB geo index **in memory** and answers lookups in < 10ms, scaled by adding read replicas.
+2. **400K detail lookups/sec would hammer Postgres.** → Put a **Redis business cache** (`biz:{id}`) in front; hot businesses are served almost entirely from cache.
+3. **Reviews are only ~12 writes/sec, so don't over-build.** → They stay on **Postgres** as the source of truth; no queue, no sharding.
+4. **But an in-memory index needs to be built and reloaded somehow.** → Since freshness is 24h, an **Index Builder** scans a read replica nightly and writes an **S3 snapshot**; search nodes load it on start and nightly, so a new node is ready in seconds without scanning the DB.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -106,27 +116,21 @@ flowchart LR
   S3 -- "load on start and nightly" --> LS
 ```
 
-**Why each component:**
-- **Location Search Service:** stateless, full ~6GB index in every node's memory → < 10ms, scales with replicas. No Redis "cell cache": extra hop.
-- **Business Service + Postgres:** source of truth. Separate Review Service/sharded DB only at many TB or a separate team.
-- **Redis business cache:** `biz:{id}`, ~400K lookups/sec.
-- **Index Builder (nightly) + S3 snapshot:** 24h freshness → batch is enough; new nodes start in seconds without a DB scan.
-- **Rating Job (cron, 10 min):** recomputes `avg_rating`, `review_count` from new reviews; cron + a `created_at` index is enough.
+Mapped to requirements: FR1 (nearby search) → Search Service + snapshot; FR2 (detail page) → Business Service + Redis + Postgres; FR3 (post a review) → Business Service + Postgres + Rating Job; FR4 (owner add/update) → Business Service + Postgres, reaching the index at the next nightly build.
 
-**FR → component:** FR1 → Search Service + snapshot, FR2 → Business Service + Redis + Postgres, FR3 → Business Service + Postgres + Rating Job, FR4 → Business Service + Postgres (reaches the index at the next nightly build).
+**Walk one request through it:**
+1. **Nearby search (read).** Mobile app → API Gateway → Location Search Service. It computes the geohash cells for the query, does an in-memory lookup to get candidate business IDs, filters by exact distance and ranks — all < 10ms — then batch-gets the top ~20 details from the Business Service.
+2. **Detail hydrate (read).** The Business Service checks the Redis cache first (`biz:{id}`); on a miss it reads a Postgres replica and populates the cache. At a ~100% hit rate on popular places, almost none of the 400K/sec reaches the DB.
+3. **Review (write).** A new review is written to the Postgres primary — the source of truth, and the one path where we want strong consistency (the unique constraint stops double reviews). It's only ~12 writes/sec, so no special machinery.
+4. **Rating rollup (background).** A Rating Job runs every 10 min on cron, recomputes `avg_rating` + `review_count` from new reviews, and updates Postgres — keeping the write path contention-free instead of updating the aggregate in the review transaction.
+5. **Index build (background).** The Index Builder scans a read replica nightly, builds the geo index, and writes an S3 snapshot; search nodes load it on start and nightly. A newly added business therefore appears at the next build — which the 24h freshness NFR allows.
 
-**Flow (how it moves):**
-1. **Nearby search (read):** Mobile app → API Gateway → Location Search Service; it returns the top ~20 business IDs from its in-memory geo index (< 10ms), then batch-gets their details from the Business Service.
-2. **Detail hydrate (read):** Business Service checks the Redis business cache first (`biz:{id}`); on a miss it reads Postgres (read replica) and sets the cache.
-3. **Review (write):** Business Service writes a new review to the Postgres primary — source of truth, only ~12 writes/sec.
-4. **Rating rollup (background):** the Rating Job runs every 10 min on cron, recomputes `avg_rating` + `review_count` from new reviews, and updates Postgres.
-5. **Index build (background):** the Index Builder scans a read replica nightly, builds the geo index, writes an S3 snapshot; Search Service nodes load this snapshot on start + nightly (new businesses appear at the next build).
-
-**What lives where:**
-- **Postgres (primary + read replicas):** source of truth for businesses, reviews, ratings.
-- **Redis business cache:** `biz:{id}` hot business details, ~400K lookups/sec.
-- **Location Search Service memory:** the ~6GB geo index (lat/lng → business IDs), a full copy per node.
-- **S3 index snapshot:** the nightly-built geo index so new nodes start in seconds without a DB scan.
+**What lives where, and why:**
+- **Location Search Service (in-memory index)** — holds the full ~6GB index in every node's RAM, so a search is a memory lookup under 10ms and scales by cloning replicas. We deliberately *don't* add a Redis "cell cache": the index is already in memory, so a cache would just add a network hop.
+- **Business Service + Postgres** — the source of truth for businesses, reviews, ratings. One relational DB is plenty here; a separate sharded Review Service only earns its place at many TB or a separate owning team.
+- **Redis business cache** — serves the ~400K/sec detail lookups that search fan-out generates, keyed `biz:{id}`, so the DB never feels that read storm.
+- **Index Builder (nightly) + S3 snapshot** — because freshness is 24h, batch beats streaming; the snapshot also means a new search node is ready in seconds by loading one file instead of scanning 200M rows.
+- **Rating Job (cron, 10 min)** — recomputes aggregates off the hot path; a cron plus a `created_at` index is enough at ~12 reviews/sec, and it's idempotent so a missed run just catches up next time.
 
 ## Step 7: Main flow: nearby search
 
@@ -151,6 +155,14 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+List the access patterns first. Businesses are small, relational, read in bulk for detail; reviews need a uniqueness constraint and are read per-business and scanned by the Rating Job; the geo index is derived data rebuilt from businesses. That mix — joins, constraints, modest volume — is exactly Postgres's sweet spot.
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Businesses | ~200GB, read in bulk by id, updated ~1/sec | **Postgres** (+ Redis cache, + derived in-memory index) | relational detail; the hot reads go to Redis and the geo lookups to the in-memory index |
+| Reviews | ~12 writes/sec, unique per (business, user), read per business | **Postgres** | needs the unique constraint and `(business_id, created_at)` + `(created_at)` indexes for the page and the Rating Job |
+| Geo index | derived from businesses, read on every search | **In-memory (per search node) + S3 snapshot** | ~6GB fits in RAM; rebuilt nightly, never queried on the DB |
+
 ```sql
 businesses(id PK, name, category, lat, lng, geohash, hours JSONB, avg_rating, review_count, updated_at)
 INDEX (geohash)   -- prefix search: geohash LIKE 'tek5%'
@@ -160,7 +172,7 @@ UNIQUE(business_id, user_id)   -- one review per user per business
 INDEX (business_id, created_at), INDEX (created_at)   -- detail page + Rating Job
 ```
 
-Postgres for both: easy replicas, strong schema. PostGIS is an option, but the in-memory index keeps the search path off the DB.
+**Why one Postgres for the stores, and not Cassandra or ES?** The write volume is tiny (~13 writes/sec total) and we actively *want* the things Postgres gives for free: a `UNIQUE(business_id, user_id)` constraint to stop double reviews, joins between a business and its reviews, and easy read replicas for the detail path. Cassandra would make the uniqueness check awkward (LWT) and buy us scale we don't need for years. PostGIS *could* serve the geo query, but we deliberately keep the search path off the DB entirely — the in-memory geohash index is both faster and cheaper than any per-request DB geo-query, and it isolates the 20K QPS search load from the 13 writes/sec that must stay durable. Elasticsearch only becomes worth it if the requirement grows to free-text + geo ("biryani near me").
 
 ## Step 9: Deep dives (where the interviewer will push)
 

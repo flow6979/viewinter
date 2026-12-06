@@ -10,9 +10,9 @@ askedAt: [OpenAI, Anthropic, Google, Microsoft, Meta, Amazon]
 
 # Design a ChatGPT-style LLM Chat App
 
-**In one line:** the LLM **streams the answer token by token**, the conversation is saved. Core challenge: **GPUs are expensive and limited** → queueing, rate limits, caching, routing.
+**In one line:** a user types a prompt and the LLM **streams the answer back token by token** while the conversation is saved so it can be continued later. The whole problem is dominated by one fact: **GPUs are expensive and scarce**, so the interesting work is not "call the model" but keeping that GPU fleet busy and fair — queueing, admission control, per-tier rate limits, caching and small-vs-large routing.
 
-**What the interviewer checks in this question:** streaming (SSE), context window, GPU scheduling + backpressure, per-tier rate limits, cost control, safety.
+**What the interviewer is really testing:** can you turn a toy "wrap an API" app into a real inference platform — streaming over SSE, managing a limited context window, scheduling a GPU fleet with backpressure instead of crashing under load, charging and rate-limiting per tier, controlling cost, and keeping it safe.
 
 ---
 
@@ -51,13 +51,14 @@ askedAt: [OpenAI, Anthropic, Google, Microsoft, Meta, Amazon]
 
 ## Step 3: Estimation (only what changes the design)
 
-- 50M DAU × 10 messages = 500M/day ≈ **~6K req/sec avg, peak ~20K**.
-- Response ~500 output tokens, ~10 sec stream → peak **~200K concurrent streams**.
-- H100-class GPU + batching ≈ 2–3K output tokens/sec ≈ 50–100 streams → peak **~3,000+ GPUs**. GPU is the real bill.
-- Storage: 500M user + 500M assistant messages × ~1.5KB ≈ **~1.5TB/day** (~0.5PB/year), ~12K writes/sec avg + partial checkpoints. Too big for one Postgres → DynamoDB/Cassandra.
-- Usage events: ~20K/sec peak, 3 consumers: billing, analytics, abuse detection.
+Only compute a number until it forces a decision, then stop. Here every number points back to the GPU.
 
-> **Say:** "Storage and API servers are cheap. The GPU is bottleneck + cost, so focus on routing, caching, batching, rate limits."
+- **Request rate is modest; concurrency is the trap.** 50M DAU × ~10 messages is 500M/day, only **~6K req/sec on average and ~20K at peak** — a stateless API tier would shrug that off. But each answer is ~500 output tokens streamed over ~10 seconds, so at peak we are holding **~200K streams open at once**. A chat request is not a quick call-and-return; it is a long-lived connection, and that is what sizes everything downstream.
+- **The GPU count is the whole design.** An H100-class GPU with continuous batching does ~2–3K output tokens/sec, which is ~50–100 concurrent streams. Divide 200K streams by that and you need **~3,000+ GPUs at peak**. At those prices the GPU *is* the bill, so the design must keep them busy (batching), keep cheap requests off them (small-model routing, caching), and shed load gracefully when they fill (admission control) rather than buying headroom.
+- **History is a firehose, not a table.** 500M user + 500M assistant messages/day at ~1.5KB each is **~1.5TB/day (~0.5PB/year)**, roughly 12K writes/sec plus partial checkpoints as answers stream. That volume and the simple "messages of one conversation, in order" access pattern are too much for a single Postgres, which points at a horizontally-scaling store like DynamoDB or Cassandra.
+- **Usage needs a log, not a call.** Every request emits a usage event (~20K/sec at peak) that three independent teams need — billing, analytics and abuse detection. Three consumers off one durable, replayable stream is exactly Kafka's shape.
+
+> **Say:** "Storage and API servers are cheap. The GPU is both the bottleneck and the bill, so I'll spend my design budget on routing, caching, batching and rate limits."
 
 ## Step 4: Core entities
 
@@ -94,12 +95,17 @@ POST /files {file}                                  → {fileId} (async indexing
 
 ## Step 6: High-level design
 
-**Simple v1:** client → Chat Service (SSE) → one inference server; history + usage in one Postgres. Every FR works. Where it breaks:
-- **~200K streams = ~3,000 GPUs** → Model Router + priority queue + admission control
-- Every question on the large model costs 5–10x → small/large routing
-- **~1.5TB/day of messages** → DynamoDB/Cassandra
-- Tiers + abuse → gateway rate limits (Redis)
-- Usage has 3 consumers → Kafka
+Build the simplest thing that works, then let each requirement break it — that shows you add complexity only when a real number demands it.
+
+**v1 — the strawman.** The client opens an SSE connection to a Chat Service, which forwards the prompt to one inference server and streams tokens back; history and usage both go into one Postgres. Every functional requirement technically works, and for a single-GPU demo this is genuinely fine. Now break it, one requirement at a time:
+
+1. **200K concurrent streams need ~3,000 GPUs, and they will overload.** A single inference server can't hold the fleet, and naively sending every request straight to a GPU means an out-of-memory crash the moment a spike arrives. → Put a **Model Router + scheduler** in front, with a **per-model in-memory priority queue** and **admission control**: requests wait briefly by tier, and when the pool's KV-cache is full we degrade (smaller model or 429) instead of crashing.
+2. **Every question on the big model costs 5–10x.** Sending "hi" or a title-generation request to the large model burns money and latency for nothing. → Add **small-vs-large routing** so cheap requests go to the cheap pool.
+3. **1.5TB/day of history crushes one Postgres.** → Move messages to **DynamoDB/Cassandra**, whose only access pattern ("one conversation's messages in order") and horizontal scaling fit the firehose.
+4. **Free and paid tiers, plus abuse, need limits.** → Enforce per-user/per-tier rate limits at the **API Gateway** using shared **Redis** counters.
+5. **Usage data has three independent consumers.** → Emit usage to **Kafka** so billing, analytics and abuse detection each consume independently, with replay after a billing bug.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -118,16 +124,16 @@ flowchart LR
   K --> AN[("Analytics - ClickHouse")]
 ```
 
-**Why each component:**
-- **API Gateway + Redis:** auth + per-user/tier limits (requests/min, tokens/day), shared counters across nodes.
-- **Chat Service:** holds SSE, forwards tokens, saves the message. **Context builder is a module inside it**, not a service (no reason to scale separately, extra hop).
-- **Safety / Moderation:** small classifier on input/output. Separate service: own GPU/CPU pool, scales separately.
-- **Model Router + scheduler:** picks small vs large, admits by the pool's KV-cache capacity. Cost (5–10x) + overload NFR.
-- **In-memory priority queue (per model):** tier priority, waits only seconds. **Not Kafka/SQS:** client waits on SSE and retries on a crash.
-- **Vector DB (pgvector):** RAG, `user_id` filter → small set.
-- **Kafka → Billing + ClickHouse:** 3 independent consumers + **replay** after a billing bug. TTFT metrics via Prometheus, not Kafka.
+**Why each component exists:**
+- **API Gateway + Redis:** the gateway authenticates and enforces per-user and per-tier limits (requests/min, tokens/day); the counters live in Redis because many gateway nodes must share them and they must be read sub-millisecond on every request.
+- **Chat Service:** holds the SSE connection, forwards tokens as they arrive, and saves the finished message. The **context builder is a module inside it, not a separate service** — it has no independent scaling need and splitting it out would just add a network hop on the hot path.
+- **Safety / Moderation:** a small classifier runs on both input and output. It is a separate service because it has its own GPU/CPU footprint and scales on a different curve from the chat tier.
+- **Model Router + scheduler:** decides small vs large and admits requests based on each pool's KV-cache capacity. It exists for two NFRs at once — cost (the 5–10x gap between models) and availability under overload.
+- **In-memory priority queue (per model):** orders waiting requests by tier, and a request only waits seconds. It is deliberately **not Kafka or SQS**: the client is blocked on an SSE stream right now, so a durable queue buys nothing — if a node crashes the client simply retries.
+- **Vector DB (pgvector):** stores RAG chunks filtered by `user_id`, so retrieval searches a small per-user set rather than the whole corpus.
+- **Kafka → Billing + ClickHouse:** one durable usage log feeds three independent consumers and allows **replay** after a billing bug. Latency metrics like TTFT go through Prometheus instead, since those are time-series, not an event log.
 
-**FR → component:** FR1 → Gateway + Chat Service + Router + GPU pools, FR2 → DynamoDB/Cassandra, FR3 → Chat Service cancel → Router → GPU, FR4 → pgvector + context builder.
+**Mapping requirements to components:** FR1 (chat + stream) spans Gateway → Chat Service → Router → GPU pools; FR2 (list/continue) is served by the Messages DB; FR3 (stop/regenerate) is Chat Service cancel → Router → GPU; FR4 (RAG) is pgvector + the context builder.
 
 **Flow (how it moves):**
 1. **Gate:** client → API Gateway; auth + per-user/tier rate-limit check against Redis counters. If it passes, an SSE connection to the Chat Service opens.
@@ -171,6 +177,15 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+Pick each store from how the data is actually read and written, not from a favourite database.
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Conversations list | newest-first list per user | **DynamoDB/Cassandra** (PK `user_id`, SK `updated_at#conv_id`) | one partition per user, naturally ordered, no joins |
+| Messages | append per turn, read one conversation in order | **DynamoDB/Cassandra** (PK `conversation_id`, SK ULID `message_id`) | ~1.5TB/day firehose, single key access, time-sortable id |
+| Accounts, billing plans, RAG chunks | small, relational, read-heavy | **Postgres** (+ pgvector for chunks) | correctness and joins matter more than write volume |
+| Usage events | ~20K/sec, 3 consumers, analytics | **Kafka → ClickHouse/warehouse** | durable replayable log feeding billing + analytics |
+
 ```
 conversations   PK: user_id, SK: updated_at#conv_id     -- list chats newest first
 messages        PK: conversation_id, SK: message_id (time-sortable, ULID)
@@ -178,9 +193,9 @@ usage           Kafka → ClickHouse/warehouse (analytics + billing)
 doc_chunks      Vector DB (pgvector / Pinecone / Milvus), filter by user_id
 ```
 
-- **DynamoDB/Cassandra** for messages: only access is "one conversation's messages in order", easy horizontal scale, no transactions.
-- Accounts, billing plans, pgvector chunks → Postgres (small, relational).
-- `token_count` on each message → reconcile Kafka usage for billing.
+The `message_id` is a time-sortable ULID so the sort key doubles as chronological order, and each message carries a `token_count` so Kafka usage can be reconciled against stored history for billing.
+
+**Why not just one Postgres for everything?** Messages are a 1.5TB/day append stream with a dead-simple access pattern — you'd be sharding Postgres and fighting write amplification within weeks, and you never need joins or ad-hoc queries over that data. DynamoDB/Cassandra give linear write scaling for that firehose. Accounts, plans and RAG chunks are small and relational, so they stay on Postgres where ACID and joins actually pay off; pgvector rides along there because the per-user chunk set is tiny and SQL has no native nearest-vector query otherwise.
 
 ## Step 9: Deep dives (where the interviewer will push)
 

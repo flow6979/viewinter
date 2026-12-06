@@ -10,25 +10,27 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 # Design Typeahead / Autocomplete
 
-**In one line:** type "ipl" → every keystroke shows the **top 5–10 suggestions within 100ms** ("ipl score", "ipl 2026 schedule"). Challenge: a fast read path + suggestions kept fresh by popularity.
+**In one line:** you type "ipl" and on every keystroke the box shows the **top 5–10 suggestions within 100ms** ("ipl score", "ipl 2026 schedule"). The whole interview comes down to two promises: **the read path does zero computation (everything is precomputed), and the suggestions still stay fresh as search popularity shifts.**
 
-**What the interviewer checks in this question:** precomputed read path, trie vs prefix → top-K, data pipeline, caching layers.
+**What the interviewer is really testing:** can you separate a blazing-fast read path (a precomputed prefix → top-K lookup) from an offline pipeline that rebuilds that top-K from search logs — and layer caching so you hit the 100ms budget at 150K QPS.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
 
-| You ask | Typical answer | Effect on design |
-|---|---|---|
-| "Suggestions by popularity only?" | Yes, popularity | Ranking = frequency + recency weight |
-| "How many suggestions?" | Top 5–10 | Store only top-K per prefix |
-| "Latency target?" | < 100ms end-to-end | All precomputed, no sorting at query time |
-| "How fast must trending show up?" | Normal daily, trending ~15 min | Batch pipeline + small stream layer |
-| "Typo/spell correction too?" | Prefix only, English lowercase | Simple prefix key, fuzzy out of scope |
-| "Personalization?" | Basic, optional | Global top-K + user history merge |
-| "Scale?" | ~100M DAU, ~10 searches/user | High read QPS → caching |
+"Autocomplete" sounds trivial but hides big choices — popularity vs personalization, how fresh trending must be, whether typos count. Each answer below moves the architecture, so pin them down before you draw:
 
-> **Say:** "Two parts: a fast read path serving precomputed top-K, and an offline pipeline building top-K from logs. No sorting at query time."
+| You ask | Typical answer | Why it changes the design |
+|---|---|---|
+| "Suggestions by popularity only?" | Yes, popularity | Ranking = frequency + recency weight, computed offline |
+| "How many suggestions?" | Top 5–10 | We store only top-K per prefix, not all matches |
+| "Latency target?" | < 100ms end-to-end | Everything precomputed — no sorting or DB scan at query time |
+| "How fast must trending show up?" | Normal daily, trending ~15 min | A cheap daily batch plus a small stream layer for spikes |
+| "Typo/spell correction too?" | Prefix only, English lowercase | A simple prefix key; fuzzy matching is out of scope |
+| "Personalization?" | Basic, optional | Global top-K merged with the user's own history |
+| "Scale?" | ~100M DAU, ~10 searches/user | Very high read QPS → caching is the whole game |
+
+> **Say:** "I'll build two halves — a fast read path that serves precomputed top-K per prefix, and an offline pipeline that builds that top-K from search logs. Nothing gets sorted at query time."
 
 ## Step 2: Requirements
 
@@ -40,21 +42,23 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 **Out of scope:** typo/spell correction, multi-language, the search results page, ads.
 
-**Non-functional (in priority order)**
-1. **Latency:** p99 < 100ms end-to-end, server p99 < 10ms
-2. **Availability:** 99.99% for reads. On failure → empty list, search still works
-3. **Freshness (eventual):** trending ≤ 15 min, the rest ≤ 24 hr
-4. **Scale:** 100M DAU, ~46K QPS avg / 150K peak reads, ~12K search events/sec of writes (async)
+**Non-functional — in priority order.** This order drives every later call, so state it deliberately:
+1. **Latency above all.** The box fires on *every keystroke*, so a slow suggestion is worse than no suggestion — p99 < 100ms end-to-end, server p99 < 10ms. This single number is why nothing is computed on the read path.
+2. **Availability.** Suggestions are a convenience, not the product: if the system is down we return an empty list and search still works. So we lean on replicas + caches and never let a dead box block a search.
+3. **Freshness (eventual).** Suggestions can lag reality — trending ≤ 15 min, the rest ≤ 24 hr. Because staleness is tolerable, we can precompute offline instead of counting live.
+4. **Scale.** 100M DAU, ~46K QPS avg / 150K peak reads, and ~12K search events/sec of writes (async). The read QPS, not the data size, is what forces the caching layers.
 
-**CAP choice:** AP. A stale suggestion is fine, a dead box is not → replicas + caches.
+**CAP choice:** AP. A slightly stale suggestion is fine; a dead box is not → we favour replicas + caches over strict freshness.
 
-## Step 3: Estimation (only what changes the design)
+## Step 3: Estimation — only the numbers that change the design
 
-- 100M DAU × 10 searches × ~6 keystrokes (~4 requests after debounce) → **~4B requests/day ≈ 46K QPS** avg, peak ~150K → multiple cache layers.
-- ~100M unique queries, ~1B prefix keys (max 20 chars). Key = top 10 × ~30 bytes = 300 bytes → **~300 GB** → **sharding**. Top prefixes (90% of traffic) fit in cache.
-- Logs: 1B searches/day ≈ **12K events/sec** avg (~35K peak) × 50 bytes = **50 GB/day**. Each search touches ~20 prefixes → live counters = 250K+ writes/sec → batch aggregation (Spark).
+Don't estimate for its own sake. Compute a number only until it forces a decision, then move on.
 
-> **Say:** "High read QPS, GB-scale data → precompute every prefix into a KV. A query is an O(1) lookup."
+- **The read QPS is the whole problem.** 100M DAU × 10 searches × ~6 keystrokes, with debounce collapsing those to ~4 requests, is **~4B requests/day ≈ 46K QPS average, peaking around 150K**. You cannot run a DB query on each of those in 100ms, so *that* number is what forces precomputation plus multiple cache layers in front of it.
+- **The data is big but not huge — big enough to shard.** ~100M unique queries expand to ~1B prefix keys (max 20 chars). Each key holds top 10 × ~30 bytes = 300 bytes, so the whole set is **~300 GB** — too much for one box's RAM, which is why we **shard**. The good news: the top prefixes carry ~90% of traffic and fit comfortably in cache.
+- **Live counting is a trap; batch it.** Logs are 1B searches/day ≈ **12K events/sec average (~35K peak)** × 50 bytes = **50 GB/day**. Each search touches ~20 prefixes, so counting live would mean 250K+ writes/sec against hot keys — unworkable. Instead we aggregate offline in Spark, which turns a write-storm into a cheap daily job.
+
+> **Say:** "The read path is the hard part — 150K QPS at 100ms — so I precompute every prefix's top-K into a KV and make each query an O(1) lookup. Counting is a separate, batched problem."
 
 ## Step 4: Core entities
 
@@ -83,15 +87,20 @@ GET /suggest?q=ipl%20sc&limit=10&lang=en     → ["ipl score", "ipl schedule", .
 POST /log/search  {query, userId, ts}         → 202 Accepted (async, fire-and-forget)
 ```
 
-> **Say:** "Suggest is a cacheable GET (browser + CDN); logging is a separate async endpoint."
+> **Say:** "Suggest is a cacheable GET (browser + CDN); logging is a separate async endpoint so it can never slow the suggest path."
 
 ## Step 6: High-level design
 
-**Simple v1:** Postgres `query_stats(query, count)` with `LIKE 'ipl%' ORDER BY count DESC LIMIT 10`, `count+1` on every search. Fine for FR1–FR3 at small scale. What breaks it:
-- 150K peak QPS + p99 100ms → precomputed top-K in Redis + CDN
-- ~300 GB of prefix data → sharding
-- 12K–35K events/sec, two consumers (archive + trending) → Kafka
-- FR2's 15-min trending → stream aggregator
+The clearest way to design this live is to build the simplest thing that works, then let each requirement knock it over. That shows the interviewer you reach for complexity only when a real number demands it.
+
+**v1 — the strawman.** A Postgres table `query_stats(query, count)`, a suggest query of `LIKE 'ipl%' ORDER BY count DESC LIMIT 10`, and `count+1` on every search. This genuinely works for FR1–FR3 at small scale, and saying so is a plus — you don't over-engineer. Now break it, one requirement at a time:
+
+1. **The 100ms budget at 150K QPS breaks the live query.** A `LIKE` scan plus a sort per keystroke, at that QPS, will never hit p99 100ms. → Stop computing on the read path: precompute each prefix's **top-K into Redis** and put a **CDN** in front, so the common case is an O(1) cache lookup, not a DB scan.
+2. **300 GB won't fit one box.** The flattened prefix set is too big for a single Redis node. → **Shard by prefix hash**, so each node owns a slice and a lookup still touches exactly one node.
+3. **`count+1` on every search is a write-storm.** 250K+ counter writes/sec against hot keys would melt the DB. → Move counting *off* the serve path entirely: emit search events to **Kafka**, then aggregate them offline. Kafka also gives us two consumers (an archive and a trending job) and 7-day replay to recount after a bug.
+4. **"Trending in 15 minutes" is too fast for a daily batch.** A nightly rebuild can't surface a spike within 15 min. → Add a small **stream aggregator** beside the batch job that watches short windows and patches only the spiking prefixes.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -109,29 +118,24 @@ flowchart LR
   BU --> RC
 ```
 
-**Why each component:**
-- **Client debounce + cache:** 150ms debounce + local cache, otherwise ~1.5x QPS.
-- **CDN (150K peak):** short prefixes ("a", "ip", "sw") are the same for everyone, 5 min cache → 50%+ of traffic never hits origin. A server cache doesn't save the network hop.
-- **Suggest Service:** stateless. Redis lookup, serve-time blocklist, personalization merge.
-- **Redis (p99 100ms):** O(1), sub-ms, sharded by prefix hash. RAM too costly → DynamoDB (~5ms).
-- **Kafka (FR2):** not for throughput (~12K/sec); two consumers (S3 archiver + Flink) + 7-day replay (recount after a bug).
-- **Spark batch (daily):** 50 GB/day, decayed counts over 7–30 days, ~1B prefix keys.
-- **Flink (trending):** 15-min sliding window. Alternative: Spark micro-batch every 15 min, more lag.
-- **Top-K Builder:** top-K per prefix, blocklist filter, versioned bulk load.
+**Walk one request through it:**
+1. **Suggest read.** The `Client` debounces 150ms, checks its local cache, then sends the prefix to the `CDN`. A hot short prefix ("ip", "sw") is the same for everyone, so the CDN serves it directly — no origin hop at all. On a miss, `API Gateway` → `Suggest Service`, which does a prefix→top-K lookup in `Redis`, applies the serve-time blocklist, and returns. Nothing is sorted or counted here.
+2. **Log (write).** Every search event goes `Log Service` → `Kafka search-logs`. This counting path is deliberately separate from the serve path, so a surge of logging never slows a suggestion.
+3. **Batch path.** `Kafka` → `S3 raw logs` archive → a daily `Spark batch job` computes time-decayed counts over 7–30 days → the `Top-K Builder` builds and blocklist-filters the top-K per prefix and versioned-bulk-loads it into `Redis`.
+4. **Trending path.** The same `Kafka` stream also feeds a `Stream aggregator (Flink)` over a 15-min sliding window → `Top-K Builder` → `Redis`, so a spiking query shows up on the very same serve path within minutes.
 
-**Mapping:** FR1 → Client, CDN, Suggest Service, Redis. FR2 → Log Service, Kafka, Spark, Flink, Builder. FR3 → Builder filter + serve-time blocklist. FR4 → Suggest Service + per-user Redis list.
+**What lives where, and why:**
+- **Client debounce + local cache** — holds the request for 150ms so a 6-keystroke query becomes ~4 calls, not 6; without it the read QPS jumps ~1.5x for no benefit.
+- **CDN** — short prefixes ("a", "ip", "sw") are identical for every user, so a 5-min edge cache keeps 50%+ of traffic from ever reaching the origin. A server-side cache can't help here because it can't save the network round-trip.
+- **Suggest Service** — stateless so it scales flat; it only does the Redis lookup, the serve-time blocklist, and (for logged-in users) the personalization merge.
+- **Redis (prefix → top-K)** — the hot serve store: O(1), sub-millisecond, sharded by prefix hash. If RAM gets too costly we swap in DynamoDB (~5ms) behind the same interface.
+- **Kafka search-logs** — *not* chosen for throughput (~12K/sec is modest); it earns its place because we need two consumers (the S3 archiver and Flink) and 7-day replay to recount after a bad pipeline change.
+- **S3 raw logs** — cheap durable archive and the input to the Spark job.
+- **Spark batch (daily)** — chews 50 GB/day into decayed counts across ~1B prefix keys; cheap because it runs once a night.
+- **Flink (trending)** — a 15-min sliding window that patches only the spiking prefixes. The alternative, a Spark micro-batch every 15 min, adds more lag.
+- **Top-K Builder** — merges batch + trending, applies the blocklist, and writes versioned keys for an atomic switch-over.
 
-**Flow (how it moves):**
-1. **Suggest read:** the `Client` (debounce + local cache) sends the prefix to the `CDN`; a hot short prefix is served from the CDN itself. On a miss, `API Gateway` → `Suggest Service`, which does a prefix→top-K lookup in `Redis`, applies the serve-time blocklist, and returns.
-2. **Log (write):** every search event goes `Log Service` → `Kafka search-logs` (this counting path is separate from the serve path).
-3. **Batch path:** `Kafka` → `S3 raw logs` archive → a daily `Spark batch job` computes decayed counts → `Top-K Builder` builds and filters the top-K per prefix and versioned-bulk-loads it into `Redis`.
-4. **Trending path:** `Kafka` → `Stream aggregator (Flink)` over a 15-min sliding window → `Top-K Builder` → `Redis`, so fresh trending shows up on the same serve path.
-
-**What lives where:**
-- **Redis:** prefix → precomputed top-K (the hot serve store), + per-user recent list; sharded by prefix hash.
-- **CDN:** hot short prefixes cached ~5 min (keeps 50%+ off origin).
-- **Kafka search-logs:** search events buffer + replay (recount after a bug), two consumers (S3 + Flink).
-- **S3 raw logs:** raw event archive, the input to the Spark batch job.
+**Requirement → component map:** FR1 → Client, CDN, Suggest Service, Redis. FR2 → Log Service, Kafka, Spark, Flink, Builder. FR3 → Builder filter + serve-time blocklist. FR4 → Suggest Service + per-user Redis list.
 
 ## Step 7: Main flow: user types "ipl"
 
@@ -159,6 +163,15 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+Don't start from "which database do I like". List the access patterns first, and the right store falls out of each one:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Prefix → top-K | one key lookup per keystroke, sub-ms, 150K QPS | **Redis / KV** | O(1) key→value, no joins, shardable by prefix hash, CDN-cacheable |
+| Per-user recent searches | append on search, read last 50 for one user | **Redis list** | tiny per-user data, fast push + bounded trim |
+| Raw search logs | append-only firehose, read in bulk by the batch job | **S3** | cheapest durable store, perfect for batch scans |
+| Aggregated query stats | written by Spark, re-read next run | **Parquet on S3** | columnar, cheap, built for the batch pipeline |
+
 ```text
 Redis / KV:
   key   = "v42:p:ipl sc"
@@ -168,57 +181,49 @@ query_stats (Spark output, Parquet on S3):
   query_text, count_7d_decayed, last_seen, region
 ```
 
-- **Read store:** Redis cluster (bigger than RAM → DynamoDB / Cassandra). Key → value, no joins.
-- **Raw logs:** S3 (cheap, batch).
-- Score in the value → personalization + trending merges.
+- **Read store:** a Redis cluster sized for the hot set; if the full ~300 GB is too costly to keep in RAM, the same key→value shape drops onto DynamoDB / Cassandra (~5ms) with no code change.
+- We keep the **score in the value**, not just the ranked list, so personalization and trending can re-merge and re-rank cheaply.
+
+**Why not just one database for everything?** The serve path needs sub-millisecond key lookups at 150K QPS — that's Redis, and only Redis. The raw logs are a 50 GB/day append-only firehose that's only ever scanned in bulk — that's S3, where it's a tenth of the cost of a database. Forcing both onto one store would mean either paying RAM prices for cold log data, or paying 100ms+ scan latency on the hot path. Splitting them lets each store do the one thing it's good at.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
 ### 9.1 Trie vs precomputed prefix → top-K
-**NFR:** p99 < 100ms, ~300 GB.
-- **Trie, top-K per node:** O(L), compact, but hard to distribute/update.
-- **Prefix → top-K in KV:** O(1), easy to shard/replicate/cache, more memory (prefixes repeat).
+**Requirement it serves:** p99 < 100ms over ~300 GB.
+The textbook answer is a trie with the top-K cached at each node: it's compact (shared prefixes aren't repeated) and a lookup is O(length). The problem is operational — a live trie is awkward to shard across machines, awkward to replicate, and awkward to update without locking. So I **flatten it**: precompute `prefix → top-K` and store it as plain key→value pairs. Now a lookup is O(1), and sharding, replication and CDN caching all come for free because it's just a KV. The cost is memory: the same query appears under every one of its prefixes, which is exactly the 300 GB figure. I claw some of that back by capping prefixes at 20–25 chars and dropping prefixes whose count is below a threshold (nobody searches them anyway).
 
-> **Say:** "Conceptually it's a trie with top-K per node; I flatten it into a KV so sharding, replication and CDN caching come free."
+> **Say:** "Conceptually it's a trie with top-K per node; I flatten it into a KV so sharding, replication and CDN caching come free — I trade memory for operational simplicity."
 
-Save memory: max prefix 20–25 chars, drop rare prefixes (count < threshold).
-
-**Trade-off:** O(1) reads + free sharding vs more memory.
+**Trade-off:** O(1) reads + effortless sharding, paid for with more memory.
 
 ### 9.2 Data collection pipeline and freshness
-**NFR:** trending ≤ 15 min, the rest ≤ 24 hr.
-- Search submit → event → Log Service → Kafka.
-- **Batch (daily):** Spark over the last 7–30 days, **time decay** `score = Σ count × 0.9^days_ago` → old trends fade.
-- **Stream (15 min):** Flink sliding-window spike (last 15 min >> normal) → update only those prefixes, no full rebuild.
-- The builder merges batch + trending.
+**Requirement it serves:** trending ≤ 15 min, the rest ≤ 24 hr.
+Every search becomes an event: client → Log Service → Kafka. From there two jobs read the same stream. The **daily batch** (Spark) recomputes scores over the last 7–30 days with **time decay** — `score = Σ count × 0.9^days_ago` — so a query that was hot last week naturally fades instead of sticking around forever; this is the accurate, cheap backbone. But a nightly job can't catch a match-day spike, so a **15-min stream** (Flink) watches sliding windows and, when a prefix's recent rate is far above normal, patches *only* those prefixes rather than rebuilding everything. The Top-K Builder merges the two so the serve path sees one combined result.
 
-**Trade-off:** two pipelines vs cheap batch + fast trending.
+**Trade-off:** running two pipelines instead of one, in exchange for cheap bulk accuracy plus fast trending.
 
 ### 9.3 Latency < 100ms: caching layers
-**NFR:** p99 < 100ms, 150K peak QPS.
-1. **Client:** 150ms debounce, local LRU, prefetch "ipl" in the "ip" response.
-2. **CDN:** 1–3 char prefixes are hottest, `max-age=300`.
-3. **Service in-memory:** top 100K prefixes in RAM.
-4. **Redis:** everything else, sub-ms.
+**Requirement it serves:** p99 < 100ms at 150K peak QPS.
+No single layer gets you to 100ms at this QPS; you stack four, each absorbing traffic the next can't:
+1. **Client:** a 150ms debounce (don't fire per keystroke), a local LRU, and prefetching — when "ip" returns, quietly fetch "ipl" too.
+2. **CDN:** 1–3 character prefixes are the hottest and identical for everyone, so `max-age=300` serves most of them from the edge.
+3. **Service in-memory:** the top ~100K prefixes held in process RAM, saving even the Redis hop.
+4. **Redis:** everything else, sub-millisecond.
+Beyond caching, the remaining latency is the network itself, so we run **multi-region** and route users to the nearest region.
 
-Network latency → multi-region, nearest region.
-
-**Trade-off:** 5 min stale vs 50%+ less origin load.
+**Trade-off:** up to 5 min of staleness on cached prefixes, bought for 50%+ less origin load.
 
 ### 9.4 Sharding by prefix
-**NFR:** ~300 GB + 99.99% availability.
-- **Range by first char** ("a–c"): simple, but skewed ("s" huge, "x" small).
-- **Hash of full prefix** (consistent hashing): even load, each request needs one key. **Choose this.**
-- Hot prefixes ("i", "ip") → replicas + CDN/local cache.
+**Requirement it serves:** ~300 GB spread across nodes, 99.99% availability.
+Two ways to split the keyspace. **Range by first character** ("a–c" on one node) is simple but badly skewed — "s" is enormous, "x" is tiny — so one node melts while another idles. **Hashing the full prefix** (consistent hashing) spreads load evenly, and because every suggest request needs exactly one prefix key, we never need a range scan anyway. So we hash. The one wrinkle is genuinely hot prefixes like "i" or "ip"; those get extra replicas and lean on the CDN / local cache so a single shard isn't hammered.
 
-**Trade-off:** no range scans, and none needed.
+**Trade-off:** we give up range scans — which this workload never needs — for even load.
 
-### 9.5 Personalization and offensive filter (brief)
-**NFR:** FR3 never violated, personalization within the latency budget.
-- **Personalization:** last 50 searches in a Redis list; merge global top-K + matching history. Not CDN-cached → logged-in users only, the global part stays cached.
-- **Offensive filter:** blocklist + ML classifier in the builder (offline, cheap). Serve-time blocklist → a new term disappears at once, no rebuild.
+### 9.5 Personalization and the offensive filter
+**Requirement it serves:** FR3 (offensive terms never shown) with personalization still inside the latency budget.
+**Personalization** is a merge, not a rebuild: we keep the user's last 50 searches in a Redis list and, at serve time, blend matching history on top of the global top-K. The catch is that a personalized response can't be CDN-cached, so we only do it for logged-in users and keep the global part cached for everyone else. The **offensive filter** runs in two places on purpose: the builder applies a blocklist + ML classifier offline (cheap, catches the bulk), and the Suggest Service applies a blocklist again at serve time — so the moment a new term is flagged it vanishes instantly, without waiting for the next rebuild.
 
-**Trade-off:** more logged-in traffic hits origin.
+**Trade-off:** personalized (logged-in) traffic bypasses the CDN and hits the origin more.
 
 ## Step 10: Decision table (what we chose, why, and what we did not)
 

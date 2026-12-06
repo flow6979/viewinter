@@ -39,25 +39,27 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, Paytm]
 
 **Out of scope:** login UI, link edit, long URL dedup, spam ML.
 
-**Non-functional (in priority order)**
-1. **Latency:** redirect p99 < 50 ms
-2. **Availability:** redirect 99.99%, create 99.9%
-3. **Uniqueness:** two long URLs never get the same code
-4. **Scale:** 100M new URLs/day, 100:1 read/write, 10-year retention
-5. **Analytics:** eventual, ~1 min delay is fine
-6. **Non-guessable:** codes should not look sequential (optional, ask)
+**Non-functional — in priority order.** This order drives every later decision, so state it on purpose:
+1. **Latency on the redirect.** A redirect sits in front of someone else's page load, so p99 < 50 ms. This is the whole reason the read path is cache-first — you can't afford a disk read on every click.
+2. **Availability on the redirect.** 99.99% for redirect, 99.9% for create. A broken create is annoying; a broken redirect means every existing link in the wild is dead, so the read path must survive even when the write path is down.
+3. **Uniqueness.** Two different long URLs must never collide on the same code, or we'd silently send people to the wrong site. This is the one place we need real consistency.
+4. **Scale.** 100M new URLs/day, 100:1 read/write, 10-year retention — big enough that a single box and a single table both break, which is what pushes us to a KV store and caching.
+5. **Analytics is eventual.** A ~1 min delay is fine, so analytics can ride an async pipeline and never touch the redirect's latency budget.
+6. **Non-guessable (optional, ask).** Sequential codes let anyone enumerate other people's links, so we may want codes that don't look ordered.
 
-**CAP choice:** AP on redirect, slightly stale cache is fine. Consistency only on create (uniqueness): range allocation + conditional insert.
+**CAP choice:** AP on redirect — a slightly stale cache is acceptable because serving a redirect always beats failing one. We only pull consistency onto the create path, where uniqueness matters: range allocation plus a conditional insert.
 
 ## Step 3: Estimation (only what changes the design)
 
-- Writes: 100M/day ≈ **1,200/sec**, peak ~5K/sec. Even one DB could handle it.
-- Reads: 100x ≈ **120K/sec**, peak ~500K/sec → **cache is a must**.
-- Storage: ~500 bytes/row × 100M × 365 × 10 years ≈ 365B rows ≈ **~180 TB** → sharding.
-- Clicks: **~10B events/day**, peak ~500K/sec → analytics pipeline volume.
-- Code length: 62^7 ≈ 3.5T, enough for 365B rows.
+Compute a number only until it forces a decision, then move on.
 
-> **Say:** "120K read QPS and ~180 TB → heavy caching + a KV store sharded on the short code."
+- **Writes are small; don't over-build the create path.** 100M/day is only **~1,200 writes/sec**, peak ~5K/sec. A single well-provisioned database could absorb that, so the create path is *not* where the pressure is — which is worth saying out loud, because it stops you from over-engineering it.
+- **Reads are the real load, and they force a cache.** At 100:1 that's **~120K reads/sec**, peaking ~500K/sec. You cannot hit a database 500K times a second for a p99 < 50 ms, so a read-through cache in front of the store isn't optional — it's the backbone of the design.
+- **Storage forces sharding.** ~500 bytes/row × 100M/day × 365 × 10 years ≈ 365B rows ≈ **~180 TB**. That won't fit on one node, so the store has to shard — and since every lookup is by code, we shard on the short code.
+- **Click volume forces an async pipeline.** Each redirect is a click event, so **~10B events/day**, peaking ~500K/sec. Writing those inline would double the redirect's work, so they go to a queue and an OLAP store off the hot path.
+- **Code length falls out of the numbers.** 62^7 ≈ 3.5T codes, comfortably more than 365B rows — so 7 Base62 characters is enough with headroom, and we don't need longer codes.
+
+> **Say:** "The create path is tiny (~1.2K/sec); the real problem is 120K+ read QPS and ~180 TB, so the design is heavy caching plus a KV store sharded on the short code."
 
 ## Step 4: Core entities
 
@@ -85,9 +87,18 @@ GET  /urls/{shortCode}/stats                       → {clicks, byCountry, byDay
 
 > **Say:** "Redirect is a plain GET returning 302 with a `Location` header. The browser goes to the original URL itself."
 
-## Step 6: High-level design
+## Step 6: High-level design — start naive, then let the numbers break it
 
-**Simple v1:** one service + Postgres `urls(short_code PK, long_url)`, DB sequence → Base62, PK lookup. Meets all three FRs, but the numbers break it: 500K reads/sec → cache; 180 TB → sharded KV; many write servers without per-write coordination → range allocation; ~10B clicks/day → async log + OLAP.
+The cleanest way to design this live is to build the simplest thing that works, then let each number from Step 3 knock it over. That shows the interviewer you add complexity only when a real requirement demands it.
+
+**v1 — the strawman.** One service in front of Postgres `urls(short_code PK, long_url)`: on create, take the next value from a DB sequence, Base62-encode it, insert; on redirect, do a primary-key lookup and return 302. This genuinely satisfies all three functional requirements and is worth saying — at low traffic it's the right design. Now break it, one number at a time:
+
+1. **500K reads/sec breaks the PK lookup.** A redirect is on someone's critical path and we can't hit the DB 500K times a second under 50 ms. → Put a **Redis read-through cache** in front: 20% of links drive 80% of clicks, so a small cache serves 90%+ of redirects and the DB sees only misses.
+2. **180 TB breaks the single table.** Ten years of rows won't fit on one node. → Move the source of truth to a **sharded KV store (Cassandra/DynamoDB), partitioned by short_code**, since every lookup is already by code — so sharding adds no scatter-gather.
+3. **Many write servers break the DB sequence.** Scale the create path to many servers and a single global counter becomes a bottleneck and a SPOF. → Give each server a **pre-allocated range of ids** from a coordinator (etcd/ZooKeeper); the server hands out ids from its local block and only calls the coordinator (~5 times/sec) when a block runs out — collision-free with almost no coordination.
+4. **10B clicks/day break inline analytics.** Writing a click row on every redirect would double the redirect's work. → Push each click to **Kafka** and let an async consumer aggregate into **ClickHouse**, completely off the redirect path.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -103,26 +114,20 @@ flowchart LR
   AN --> OL[("ClickHouse / OLAP")]
 ```
 
-**FR mapping:** FR1 → Write Service + range counter + DB. FR2 → Redirect Service + Redis + DB. FR3 → Kafka + Analytics consumer + ClickHouse.
+The one structural choice worth defending up front: **Write and Redirect are separate services.** Traffic is 100:1, so they scale independently, and keeping redirect isolated from create-path bugs is how we hit 99.99% on the path that matters most.
 
-**Why each component** (alternatives in Step 10):
-- **Separate Write and Redirect:** 100:1 traffic, scale differently; redirect isolated from create bugs (99.99%).
-- **Range counter:** allocator library in the Write Service fetches `next range` once per 1000 ids → peak ~5 calls/sec.
-- **Redis:** 20% of links = 80% of traffic → 90%+ hit ratio.
-- **Kafka:** 2 consumer groups (analytics loader + abuse detection), 7-day replay (rerun after an aggregation bug).
+**Walk one request through it:**
+1. **Create.** Client → LB → Write Service. The Write Service takes the next id from its local range (hitting the etcd/ZooKeeper range counter only when its block is exhausted, ~5 calls/sec), Base62-encodes it into a code, then inserts `code → long_url` into the DB with `IF NOT EXISTS` — the DB is the source of truth. It returns the code. No cache write yet; the first reader warms it.
+2. **Redirect, cache hit.** Client → LB → Redirect Service → Redis. On a hit it returns `302 Location` immediately and the DB is never touched — this is the 90%+ path that keeps p99 under 50 ms.
+3. **Redirect, cache miss.** On a miss the Redirect Service reads `long_url` from the DB, writes it back to Redis with `SET ... EX 24h`, and returns 302. Missing codes are negative-cached with a short TTL so a storm of bad codes can't hammer the DB.
+4. **Analytics, async.** The same redirect fires a click event onto Kafka and returns — it never waits on analytics. A consumer drains Kafka into ClickHouse later, so click volume never costs the redirect a millisecond.
 
-**Flow (how it moves):**
-1. **Create:** Client → LB → Write Service. The Write Service takes the next id from its local range (hits the etcd/ZooKeeper range counter only when the range is exhausted), turns the id into a Base62 code, then inserts into the DB with `IF NOT EXISTS` (source of truth). Returns the code.
-2. **Redirect (cache hit):** Client → LB → Redirect Service → Redis cache. Hit → 302 Location immediately, DB untouched.
-3. **Redirect (cache miss):** on a miss the Redirect Service reads `long_url` from the DB → `SET ... EX 24h` in Redis → 302. Negative misses are cached with a short TTL too.
-4. **Analytics (async):** each redirect pushes a click event to Kafka (does not block the redirect). The analytics consumer reads events and writes them to ClickHouse.
-
-**What lives where:**
-- **DB (Cassandra / DynamoDB):** source of truth for `short_code → long_url`, sharded by code, 10-year retention (~180 TB).
-- **Range counter (etcd / ZooKeeper):** hands out per-server id ranges; hit only on range refill (~5 calls/sec).
-- **Redis cache:** `code → long_url` for hot codes (TTL 24h) + negative cache; serves 90%+ of redirects.
-- **Kafka:** click-events buffer, 2 consumer groups, 7-day replay.
-- **ClickHouse / OLAP:** aggregated click analytics (counts, country, day) — off the redirect path.
+**What lives where, and why:**
+- **DB (Cassandra / DynamoDB)** — source of truth for `short_code → long_url`, sharded by code, ~180 TB over 10 years. Chosen because the only access pattern is a key lookup; a KV store gives linear scale and built-in sharding where Postgres would mean manual sharding.
+- **Range counter (etcd / ZooKeeper)** — hands each Write Service a block of ids and is hit only on refill (~5 calls/sec). It exists so id generation is collision-free without coordinating on every write.
+- **Redis cache** — `code → long_url` for hot codes (TTL 24h) plus a negative cache. It's here because reads are 500K/sec and must be sub-50 ms; 20% of links drive 80% of traffic, so the hit ratio is 90%+.
+- **Kafka** — the click-events buffer, feeding two consumer groups (analytics loader + abuse detection) with 7-day replay so an aggregation bug can be re-run. It's the thing that keeps 10B clicks/day off the redirect path.
+- **ClickHouse / OLAP** — aggregated analytics (counts, country, day). A columnar store because the queries are big aggregations over billions of rows, which would crush the main DB.
 
 ## Step 7: Main flow: create and redirect
 
@@ -150,15 +155,24 @@ sequenceDiagram
   R-->>U: 302 Location longUrl
 ```
 
-## Step 8: Data model & DB choice
+## Step 8: Data model & DB choice — pick the store from the access pattern
+
+Don't start from "which database do I like". List the access patterns, and the right store falls out of each:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| URL mapping (`code → long_url`) | point lookup by `short_code`, no joins, 180 TB | **DynamoDB / Cassandra**, PK `short_code` | single-key reads at huge scale; built-in sharding and the shard key is the lookup key |
+| Hot `code → long_url` | 500K reads/sec, sub-50 ms, mostly a hot subset | **Redis** (TTL 24h) + negative cache | in-memory speed; serves the 90%+ that would otherwise crush the DB |
+| Click events | ~500K appends/sec, aggregated by day/country | **Kafka → ClickHouse** | append firehose then columnar aggregation; never queried on the hot path |
 
 ```sql
 urls(short_code PK, long_url, user_id, created_at, expires_at)
 -- custom alias also lives in this table, short_code = alias
 ```
 
-- One access pattern: **lookup by short_code**, no joins/transactions → **DynamoDB/Cassandra**, partition key `short_code`.
-- Conditional write (`IF NOT EXISTS` / `attribute_not_exists`) → custom alias uniqueness.
+The mapping has exactly one access pattern — **lookup by short_code**, with no joins or multi-row transactions — which is why a KV store fits and why its partition key is `short_code`. Custom-alias uniqueness is enforced with a conditional write (`IF NOT EXISTS` / `attribute_not_exists`), so two creators can't claim the same alias.
+
+**Why not just one database for everything?** The mapping store takes 100M writes/day and 180 TB over a decade — on Postgres you'd be sharding by hand within months, and you never need joins or ad-hoc queries on it, so a KV store is the natural home. The click stream is a different shape again: ~500K append-only events/sec that we only ever read as aggregates, which is ClickHouse's job, not the mapping store's. And Redis sits in front of the reads because they happen 500K times a second and must be sub-50 ms — a latency the disk store simply can't promise. Each store earns its place from the shape and volume of one access pattern.
 
 ## Step 9: Deep dives (the interviewer will push here)
 
@@ -250,7 +264,7 @@ urls(short_code PK, long_url, user_id, created_at, expires_at)
 
 ## 2-minute recap
 
-> 100:1 read-heavy; v1 (service + Postgres) breaks at 500K reads/sec and 180 TB. Code: range allocation (block of 1000 ids from etcd/ZooKeeper → Base62, 7 chars = 3.5T), no collisions, no separate KGS. DynamoDB/Cassandra, key short_code. 302 so analytics/expiry work. Read: local cache → Redis → DB + negative caching. Alias: conditional insert; expiry: `expires_at` + DB TTL. Clicks (~120K/sec) Kafka → ClickHouse async.
+> It's a 100:1 read-heavy system, so the whole design bends around the read path. The naive v1 (one service + Postgres) is fine until 500K reads/sec and 180 TB break it. Codes come from range allocation — each server grabs a block of 1000 ids from etcd/ZooKeeper and Base62-encodes them (7 chars = 3.5T, more than the 365B rows) — which is collision-free with almost no coordination and needs no separate key-gen service. The mapping lives in DynamoDB/Cassandra keyed by short_code, the one access pattern. We redirect with 302, not 301, so analytics and expiry keep working. Reads go local cache → Redis → DB, with negative caching so bad codes can't hammer the DB. Aliases use a conditional insert; expiry is `expires_at` plus DB TTL. The ~120K clicks/sec ride Kafka into ClickHouse, entirely off the redirect path.
 
 ## Checklist
 

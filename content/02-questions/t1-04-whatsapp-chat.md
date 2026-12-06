@@ -41,24 +41,26 @@ askedAt: [Meta, Amazon, Microsoft, Google, Uber, Swiggy]
 
 **Out of scope:** voice/video calls, status/stories, payments, E2E key exchange detail.
 
-**Non-functional (priority order me)**
-1. **Durability:** "sent" tick ke baad message kabhi nahi khoye
-2. **Ordering:** ek chat ke andar sahi (global nahi)
-3. **Latency:** online-to-online p99 < 200 ms
-4. **Availability:** 99.99%
-5. **Scale:** 500M DAU, ~200M concurrent connections, 600K msgs/sec (peak 1.5M)
+**Non-functional — priority order me.** Order jaanbujhke hai, kyunki ye decide karta hai hum kya chhodne ko taiyaar hain:
+1. **Durability.** Jaise hi sender ko "sent" tick dikhe, wo message kabhi na khoye — dropped message wo ekmaatra failure hai jise users kabhi maaf nahi karenge. Isiliye hum tick se *pehle* DB me persist karte hain, aur delivery ek durable store ke upar best-effort hai.
+2. **Ordering.** Messages *ek chat ke andar* sahi hon (global nahi) — log conversation upar se neeche padhte hain, to per-chat sequence number kaafi hai, aur global ordering ki cost bach jaati.
+3. **Latency.** Online-to-online p99 < 200 ms, kyunki chat instant lagna chahiye — yahi persistent WebSocket connections aur direct server-to-server routing ko justify karta, polling nahi.
+4. **Availability.** 99.99% — partial failure me bhi app connect aur send kare.
+5. **Scale.** 500M DAU, ~200M concurrent connections, 600K msgs/sec (peak 1.5M) — connection count stateful connection servers + routing layer force karta, aur message rate sharded write store force karta.
 
-**CAP choice:** message write pe per-chat consistency (quorum write ke baad hi sent tick). Presence, last seen, receipts AP.
+**CAP choice:** message write pe *per-chat* consistency lete — sent tick quorum write ke baad hi fire hota, to durability aur ordering bani rehti. Presence, last seen, aur receipts AP hain: thodi stale "last seen" chalegi, to wo saste, available path pe jaate.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-- Messages: 50B/day ≈ **600K/sec**, peak ~1.5M (Diwali/New Year midnight) → write-heavy store.
-- Connections: ~200M online, ~100K–500K per server → **~1,000 connection servers**.
-- Storage: 50B × 200 bytes ≈ **10 TB/day** (media alag) → horizontal scale must.
-- Media: 5% messages × avg 200 KB → ~500 TB/day → S3 + CDN.
-- Async (offline push + group fan-out): ~har doosra message → **~300K events/sec**, peak ~750K.
+Do numbers is design pe haavi hain — message write rate aur connection count — aur ye alag components ki taraf kheenchte hain.
 
-> **Bolo:** "600K msgs/sec + 10 TB/day → Cassandra. 200M open connections → stateful connection servers + routing."
+- **Write rate write-optimised store force karta hai.** 50B messages/day ≈ **600K/sec**, Diwali/New-Year midnight pe peak ~1.5M. Ek relational primary 600K durable writes/sec bina painful sharding ke nahi le sakta, isliye message store write-optimised aur horizontally scalable hona chahiye — Cassandra.
+- **Connection count routing layer force karta hai.** ~200M users ek saath online, aur ek server ~100K–500K WebSockets rakhta, to **~1,000 connection servers** chahiye. Jaise hi ek se zyada hue, sender ka server aur receiver ka server alag — yahi poori wajah hai ki session registry (kaun kis server pe) exist karta.
+- **Message storage horizontal scale force karta hai.** 50B × ~200 bytes ≈ **~10 TB/day** text (media chhod ke). Ye akela ek node ko bahar karta aur sharded store confirm karta.
+- **Media alag path force karta hai.** 5% messages media leke chalte × ~200 KB ≈ **~500 TB/day**. Ise chat servers se bhejna unhe choke karega, isliye media S3 + CDN pe jaata aur message me sirf URL.
+- **Async kaam queue force karta hai.** Offline pushes + group fan-out lagbhag har doosre message pe fire hote → **~300K events/sec**, peak ~750K — itna, aur chat-wise ordered itna, ki chat_id pe partitioned Kafka justify ho.
+
+> **Bolo:** "Do numbers isko chalate: 600K msgs/sec + 10 TB/day → store ke liye Cassandra, aur 200M concurrent connections → ~1,000 stateful connection servers + un ke beech route karne ko session registry."
 
 ## Step 4: Core entities
 
@@ -101,9 +103,18 @@ POST /media/upload-url   {contentType, size}            → {uploadUrl, mediaUrl
 
 > **Bolo:** "Har message ke saath `clientMsgId`; retry pe same id → server duplicate store nahi karta (idempotency)."
 
-## Step 6: High-level design
+## Step 6: High-level design — chhote se shuru karo, phir numbers use todein
 
-**Simple v1:** ek server (WebSockets + Postgres + in-memory `user → connection` map), chaaron FRs pure. Numbers todte: 200M conns → ~1,000 servers → session registry; 600K writes/sec → Cassandra; 300K async events/sec → Kafka; 500 TB/day media → S3 + CDN.
+Single-server strawman banao, phir Step 3 ke scale numbers har piece ko force karein.
+
+**v1 — strawman.** Ek server jo har WebSocket rakhta, ek in-memory `user → connection` map, aur history ke liye Postgres. Alice bhejti → server apne map me Bob dhoondhta → deliver karta → Postgres me likhta. Ye sach me chaaron functional requirements pure karta, aur chhote scale pe yahi sahi design. Ab ise todo:
+
+1. **200M connections ko ~1,000 servers chahiye, aur in-memory map kaam karna band kar deta.** Alice server 1 pe, Bob server 7 pe — server 1 ka local map Bob ko nahi dhoondh sakta. → **Session registry (Redis): `user_id → server_id` + presence** daalo, taaki koi bhi server dekh sake user kis server pe hai aur seedha us tak route kare.
+2. **600K durable writes/sec Postgres ko todte hain.** Ek relational primary us rate pe messages persist nahi kar sakta. → Message store **Cassandra, chat_id pe partitioned aur seq_no pe clustered** me daalo, taaki history ek sequential read ho aur writes horizontally scale karein.
+3. **Offline delivery + group fan-out synchronous nahi ho sakte.** Sender offline users ya 1,000 group members ko push karte waqt wait nahi kar sakta. → Message Service aur fan-out/push workers ke beech **chat_id pe partitioned Kafka topic** daalo — async, per-chat ordered, push outage ke baad replayable.
+4. **500 TB/day media chat servers ko choke karega.** → Media seedha **S3 + CDN** pe pre-signed URL se; message me sirf `mediaUrl`.
+
+Ek aur split isi se nikalta hai: connection servers **stateful** hain (ek deploy 200M sockets gira deta), isliye asli logic ek **stateless Message Service** me rehta jo bina reconnect storm deploy ho sake.
 
 ```mermaid
 flowchart LR
@@ -122,27 +133,20 @@ flowchart LR
   C1 --> S3[("S3 + CDN media")]
 ```
 
-**FR mapping:** FR1 → Connection Servers + Message Service + Cassandra + registry. FR2 → Kafka + Push workers + `afterSeq` sync. FR3 → receipts table + presence keys in Redis. FR4 → S3 + CDN.
+Defend karne layak structural choice: **durability DB se aati hai, delivery uske upar best-effort hai.** Pehle persist, phir tick, phir route — to routing fail ho tab bhi kuch nahi khota aur client re-sync kar leta.
 
-**Har component kyun** (alternatives Step 10 me):
-- **L4 LB:** long-lived WebSockets, least-connections.
-- **Connection Servers vs Message Service:** connection servers stateful (deploy = 2 lakh disconnects) → logic stateless Message Service me, bina reconnect deploy.
-- **Session Registry (Redis):** `user_id → server_id` + presence (TTL 30s), ~200M keys. Alag Presence Service nahi: heartbeat pe key refresh.
-- **Redis seq counter:** 600K `INCR`/sec; Cassandra LWT = 4 Paxos round trips.
-- **Kafka:** 2 consumer groups (group fan-out, push), push outage ke baad replay.
+**Ek message ko diagram me chalao:**
+1. **Send + persist.** Sender → L4 LB → uska Connection Server → Message Service. Message Service Redis seq counter se chat ka agla `seq_no` leta, phir clientMsgId pe `IF NOT EXISTS` ke saath Cassandra me insert — *yahi* durability point hai. Write commit hone ke baad hi sender ko **sent tick**. (Seq Redis `INCR` se, Cassandra LWT se nahi, kyunki LWT ~4 Paxos round trips hai aur humein 600K/sec chahiye.)
+2. **Deliver (online).** Message Service Session Registry me receiver dhoondhta, uska Connection Server leta, aur message seedha wahan route karta → receiver device. Device ka ack delivered/read receipt banke wapas sender tak.
+3. **Deliver (offline).** Receiver registry me na ho to message Cassandra me pehle se safe, isliye Message Service Kafka pe event daalta → Push worker FCM/APNs bhejta. Online aane pe client `afterSeq` se apne last seq ke baad sab pull kar leta — registry miss ki koi cost nahi kyunki durability pehle ho chuki.
+4. **Group.** Message Service ek copy store karta aur ek Kafka event emit karta (per-chat order ke liye chat_id pe partitioned); Group fan-out worker online members ko push aur offline ko notify karta.
 
-**Flow (kaise behta hai):**
-1. **Send + persist:** Sender → L4 LB → uska Connection Server → Message Service. Message Service Redis seq counter se chat ka agla `seq_no` leta, phir Cassandra me `IF NOT EXISTS` (clientMsgId) insert — yahi durability. Insert ke baad hi sender ko **sent tick**.
-2. **Deliver (online):** Message Service Session Registry se receiver ka server dhoondh ke uske Connection Server ko route karta → receiver device. Device ka ack delivered/read receipt banke wapas sender tak.
-3. **Deliver (offline):** receiver registry me nahi → message Cassandra me pehle se safe; Message Service Kafka pe event daalta → Push worker FCM/APNs bhejta. Online aane pe client `afterSeq` se pending pull karta.
-4. **Group:** Message Service ek copy store karta + Kafka (chat_id pe partitioned) pe event; Group fan-out worker online members ko push, offline ko notification.
-
-**Kya kahan rehta hai:**
-- **Cassandra:** messages + receipts ka source of truth, `chat_id` pe partition, `seq_no` pe sorted.
-- **Redis seq counter:** per-chat monotonic `seq_no` (`INCR`), ordering + gap detection.
-- **Session Registry (Redis):** `user_id → server_id` + presence, TTL 30–60s, heartbeat se refresh.
-- **Kafka (by chat_id):** group fan-out + push events ka buffer, per-chat order, replay.
-- **S3 + CDN:** media bytes; message me sirf `mediaUrl`.
+**Kya kahan rehta hai, aur kyun:**
+- **Cassandra** — messages + receipts ka source of truth, `chat_id` pe partition, `seq_no` pe clustered. Isliye chuna kyunki "chat ke latest N" ek sequential partition read ban jaata, aur ye 600K writes/sec jhelta jahan Postgres me manual sharding karni padti.
+- **Redis seq counter** — per-chat monotonic `seq_no` `INCR` se, ordering aur gap detection ke liye. Redis me kyunki ye 600K increments/sec hai aur fast hona chahiye; DB ka consistent counter (LWT) bahut slow hai.
+- **Session Registry (Redis)** — `user_id → server_id` + presence, TTL 30–60s heartbeat se refresh, ~200M keys. Sirf isliye exist karta ki Message Service sahi connection server tak route kar sake; presence usi key pe chalta, to alag Presence Service nahi chahiye.
+- **Kafka (by chat_id)** — group fan-out + push events ka buffer, per-chat order rakhta aur push outage ke baad replay deta. Chat_id pe partitioned taaki chat ke andar ordering bani rahe.
+- **S3 + CDN** — media bytes; message me sirf `mediaUrl`, 500 TB/day chat servers se door.
 
 ## Step 7: Main flow: 1:1 message bhejna
 
@@ -173,7 +177,15 @@ sequenceDiagram
 
 Bob offline (registry me nahi) → message DB me already safe; Kafka event → Push worker → FCM/APNs. Online aane pe `afterSeq` sync.
 
-## Step 8: Data model & DB choice
+## Step 8: Data model & DB choice — store access pattern se chuno
+
+Access patterns likho, aur durable store vs ephemeral state ka split saaf dikhne lagta:
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| Messages + receipts | 600K writes/sec, "chat ke latest N" read, chat_id se | **Cassandra** (PK chat_id+bucket, CK seq_no DESC) | time-ordered partition reads, linear write scale, joins nahi |
+| Per-chat seq_no | 600K `INCR`/sec, per chat monotonic | **Redis** counter | in-memory atomic increment; DB LWT (~4 Paxos trips) bahut slow |
+| Session + presence | har connect + heartbeat pe lookup/refresh, ~200M keys | **Redis** (TTL 30–60s) | ephemeral, fast, self-expiring; routing disk ka wait nahi kar sakti |
 
 ```sql
 -- Cassandra
@@ -194,8 +206,9 @@ Redis: seq:{chat_id}     → INCR counter
 Redis: presence:{user_id} → last_seen  TTL 30s
 ```
 
-- **Cassandra:** write-heavy; "chat ke latest N" = partition + clustering pe ek sequential read. Joins nahi.
-- **Redis** session/presence: ephemeral, TTL, fast.
+Cassandra ka layout poori tarah read pattern se chalta hai: `chat_id` pe partition (month se bucketed taaki koi partition unbounded na badhe) aur `seq_no DESC` pe clustering matlab "is chat ke latest N messages do" ek single sequential read hai bina joins — aur `user_chats` isliye alag table hai kyunki chat-list query ("meri conversations, newest activity first") ka partition key messages se alag hai.
+
+**Sab kuch ek DB me kyun nahi?** Kyunki durable history aur ephemeral routing state ki needs ulti hain. Messages durable, time-ordered, aur 600K baar/sec likhe jaane chahiye — Cassandra ka log-structured, partition-clustered design bilkul isi ke liye bana. Session, presence, aur seq counter iska ulta hain: chhote, hot, lagataar overwrite hote, aur TTL ke baad bekaar — inhe Cassandra me daalna us data pe durability waste karega jise hum *expire karna chahte hain*, aur messages Redis me daalna wahi ek cheez khone ka risk jise humne kabhi na khone ka waada kiya. To messages durable store me, aur tezi se badalti coordination state Redis me.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
@@ -289,7 +302,7 @@ Alice server 1 pe, Bob server 7 pe:
 
 ## 2-minute recap (interview se pehle ye padho)
 
-> WebSockets → stateful connection servers; Redis registry: user kis server pe. Message Service: per-chat seq_no → Cassandra (`chat_id` + `seq_no`, clientMsgId dedup) → sent tick → receiver server. Ack → delivered, open → read (last seq). Offline: Kafka → FCM/APNs, reconnect pe `afterSeq` sync. Groups: ek copy, fan-out on write. Presence: heartbeat + TTL. Media S3 + CDN. E2E: server sirf ciphertext.
+> Clients persistent WebSockets rakhte ~1,000 stateful connection servers se, aur ek Redis registry track karta ki kaun kis server pe hai taaki Message Service un ke beech route kar sake. Send pe Message Service per-chat seq_no leta, Cassandra me persist karta (`chat_id` pe partition, `seq_no` pe clustered, clientMsgId dedup ke saath) — wahi write durability point hai — phir sent tick deta aur receiver ke server ko route karta. Receiver ka ack delivered banta; chat kholna read banta (hum sirf `last_read_seq` rakhte, per message row nahi). Receiver offline ho to message pehle se safe, isliye ek Kafka event FCM/APNs push chalata aur client reconnect pe `afterSeq` se re-sync karta. Groups ek copy store karke fan-out on write karte. Presence ek heartbeat-refreshed TTL key hai. Media S3 + CDN me, aur E2E mode me server sirf ciphertext dekhta.
 
 ## Checklist
 

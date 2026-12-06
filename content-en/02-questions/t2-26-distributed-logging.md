@@ -10,9 +10,9 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 
 # Design Distributed Logging & Monitoring (ELK / Datadog)
 
-**In one line:** logs + metrics from thousands of servers: collect, search, alert. Challenge: **TBs/day of volume**, zero impact on the app, cost under control.
+**In one line:** thousands of servers emit logs and metrics; the platform collects them, lets an engineer search them in seconds, and pages someone when something breaks. The whole problem is dominated by three forces pulling against each other: **the volume is TBs/day, the collection must never slow the app down, and the storage bill must stay sane.** Every real decision in this design is one of those three forces winning.
 
-**What the interviewer checks in this question:** Kafka buffer + back-pressure, ES time-based indices, cost tiers, metrics vs logs vs traces, high cardinality.
+**What the interviewer is really testing:** can you build an ingest pipeline that absorbs an incident's 5–10x burst without losing error logs or stalling the app — a durable Kafka buffer with back-pressure, time-based Elasticsearch indices that drop by date instead of per-document, tiered storage so a year of data isn't on SSD, and a clear story on metrics vs logs vs traces and the high-cardinality trap.
 
 ---
 
@@ -28,7 +28,7 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 | "Multi-tenant (like Datadog)?" | Yes | Per-tenant quotas |
 | "Can PII appear?" | Yes | Masking in the pipeline |
 
-> **Say:** "Write-heavy, read-light, reads mostly recent. Decouple with Kafka, tier storage by time."
+> **Say:** "This is write-heavy and read-light, and almost every read is for recent data. So I'll decouple ingest from storage with Kafka, and tier the storage by age — recent on fast disk, old on cheap archive."
 
 ## Step 2: Requirements
 
@@ -51,13 +51,15 @@ askedAt: [Datadog, Amazon, Microsoft, Uber, Flipkart, Atlassian]
 
 ## Step 3: Estimation (only what changes the design)
 
-- 10TB/day ≈ **~120MB/sec** avg, peak ~400MB/sec; 500 bytes/log → **~250K events/sec**, peak ~800K.
-- ES overhead ~1.2–1.5x + 1 replica → **~25-30TB/day disk**; 7 days hot ≈ 200TB → 1 year in ES is impossible, S3 archive.
-- S3 compressed (~10x) → 1TB/day, 1 year ≈ 365TB, cheap.
-- Kafka 72h: 120MB/sec × 72h ≈ 31TB raw, compressed (~5x) × RF 3 ≈ **~20TB** → 72h, not 7 days.
-- Incidents bring 5-10x volume exactly when ES is loaded → **a buffer is a must.**
+Estimate only until a number forces a decision, then stop. For logging, nearly every number is about one thing — storage cost — because that's what sets how long you can keep data searchable.
 
-> **Say:** "Storage cost drives the design: hot on SSD, older on cheap disk, a year compressed on S3."
+- **The ingest rate tells you a queue is non-negotiable.** 10TB/day is about **~120MB/sec on average**, but logs are bursty, so peak is nearer **~400MB/sec**. At ~500 bytes per log line that's **~250K events/sec average, ~800K at peak**. You cannot index 800K events/sec directly into Elasticsearch while it's also serving searches — so something has to absorb that burst, which is the whole reason for a Kafka buffer in front.
+- **A year in Elasticsearch is physically impossible, so tiering isn't optional.** ES adds ~1.2–1.5x overhead for its index structures, and with one replica you land at **~25–30TB of disk per day**. Just 7 days hot is already ~200TB; a full year would be petabytes of SSD — absurd. That single fact forces the hot/warm/cold design and an S3 archive for anything older.
+- **S3 is what makes a year affordable.** Compressed ~10x, a day of logs is ~1TB on S3, so a year is **~365TB** — cheap object storage instead of hot SSD. That's why old data moves to S3 rather than being deleted.
+- **Kafka buys you hours of safety, not days.** At 120MB/sec, 72 hours is ~31TB raw; compressed ~5x and replicated RF 3, that's **~20TB of Kafka disk**. So the realistic buffer is **~72 hours** — enough to ride out an ES outage, but not a substitute for durable storage.
+- **The worst case is an incident, and it's the reason the buffer exists.** Incidents bring **5–10x the volume at exactly the moment ES is already busy serving frantic searches.** That correlation — spike and load arriving together — is what would melt a bufferless pipeline, so a durable buffer is a must, not a nice-to-have.
+
+> **Say:** "Storage cost drives everything here: recent data on SSD for fast search, older data on cheap disk, and a year compressed on S3. A year in Elasticsearch would be petabytes of SSD, which is why tiering is forced, not chosen."
 
 ## Step 4: Core entities
 
@@ -90,11 +92,21 @@ GET  /v1/logs/search?q=level:ERROR AND service:payments&from=-15m      → {hits
 POST /v1/alerts           {query, threshold, window: 5m, notify}      → {alertId}
 ```
 
-> **Say:** "Ingest takes batches + gzip and returns 202 at once. The agent never sends one line at a time."
+> **Say:** "Ingest takes gzipped batches and returns `202` immediately — the agent never sends one line at a time, and it never waits on storage. That's what keeps logging off the app's critical path."
 
 ## Step 6: High-level design
 
-**Simple v1:** Filebeat → Elasticsearch → Kibana (a few hundred hosts). Broken by: **800K/sec + incident bursts** → Kafka, **10TB/day × 1 year** → tiers + S3, **metrics** → TSDB, **tenant quotas** → Gateway.
+The cleanest way to design this live is to build the obvious thing first and then let each requirement break it, so every component you add has a reason the interviewer just watched you discover.
+
+**v1 — the strawman.** Put a **Filebeat agent** on each host that ships log lines straight to **Elasticsearch**, and point **Kibana** at it for search. For a few hundred hosts this genuinely works, and saying so shows you don't over-build. Now break it, one requirement at a time:
+
+1. **The ingest burst breaks the direct write.** At ~800K events/sec at peak — and 5–10x that momentarily during an incident — agents writing straight into ES either block (and slow the app) or drop logs when ES is busy. → Put a **durable queue (Kafka)** between ingest and storage. The agents and the gateway only have to hand off to Kafka; the burst sits safely in the log, and ES drains it at its own pace. Kafka also lets **more than one consumer** read the same stream, which we'll need in a moment.
+2. **A year of data can't live in Elasticsearch.** 25–30TB/day of ES disk makes a year physically impossible. → Have the processors write **two ways**: a searchable copy into **Elasticsearch** for recent data (with hot/warm/cold tiers), and a compressed copy into an **S3 archive** for the long tail. ES stays small and fast; S3 keeps a year affordable.
+3. **Metrics in a text index are wasteful.** Aggregating "error rate over 5 minutes" by scanning log documents is slow and expensive. → Send numeric metrics down a **separate path** into a **Time-series DB**, which stores them compressed and aggregates them far cheaper and faster than ES. Metrics skip Kafka because they're already small and pre-aggregated at the agent.
+4. **One noisy tenant can starve everyone.** With open ingest, a single misbehaving service or tenant can flood the pipeline. → Front ingest with an **Ingest Gateway** that does API-key auth and enforces per-tenant quota and rate limits before anything hits Kafka.
+5. **Alerting shouldn't re-query storage every minute.** → Run a stateless **Alert Evaluator** that reads thresholds off the TSDB and log-pattern rules off the Kafka stream directly (a second consumer group), so pages don't wait on ES search load.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -112,28 +124,24 @@ flowchart LR
   TS --> GF["Dashboards Grafana"]
 ```
 
-**Why each component:**
-- **Agent (Filebeat/Fluent Bit):** NFR1: tails files, disk buffer, batch + gzip; the app never waits on the network.
-- **Ingest Gateway:** API key auth, per-tenant quota + rate limit.
-- **Kafka:** 800K/sec peak, ES down → **72h** safe + **replay**, **2 consumer groups** (processors, alerts).
-- **Processors (Vector/Logstash):** CPU-heavy parse/mask/sample, scale separately from ES.
-- **Elasticsearch:** 7-30 day search; S3 grep / Athena = minutes.
-- **S3 archive:** ~10x cheaper than ES. **TSDB:** aggregating numbers is cheaper + faster than ES.
-- **Alert Evaluator:** thresholds on the TSDB, log patterns on the Kafka stream.
+**FR mapping:** FR1 (collect + store) → Agent + Gateway + Kafka + Processors + ES/S3; FR2 (search) → Elasticsearch + Kibana; FR3 (metrics dashboards) → Metrics agent + TSDB + Grafana; FR4 (alerts) → Alert Evaluator → PagerDuty/Slack.
 
-**Flow (how it moves):**
-1. **Ingest (write):** the host's **Fluent Bit agent** tails files, buffers on disk, batches + gzips → **Ingest Gateway** (API key auth, per-tenant quota + rate limit) → **Kafka logs topic**. The app never waits on the network.
-2. **Process + store:** **Processors** read from Kafka (consumer group 1): parse, enrich, mask, sample. Output goes two ways — searchable logs → **Elasticsearch** (hot-warm-cold), and a raw/compressed copy → **S3 archive**.
-3. **Metrics (separate path):** the host's **Metrics agent** writes numbers straight to the **Time-series DB** (bypassing Kafka).
-4. **Alerting (async):** the **Alert Evaluator** watches two sources — threshold rules on the TSDB, and log-pattern rules on the **Kafka** stream (consumer group 2) → on a match, **PagerDuty / Slack**.
-5. **Read:** a log search → **Kibana / Query UI** → Elasticsearch (older data → S3 via Athena, minutes); metrics/dashboards → **Grafana** → TSDB.
+**Walk one log line through it:**
+1. **Ingest (write).** The host's **Fluent Bit agent** tails the log files, buffers to local disk, and ships batched, gzipped payloads to the **Ingest Gateway**, which authenticates the API key and checks the tenant's quota and rate limit. If everything passes, the gateway produces to the **Kafka logs topic** and returns `202`. Crucially, the app itself only ever writes to a local file — it never waits on the network or on storage, which is NFR1 satisfied by construction.
+2. **Process and store.** The **Processors** (Vector/Logstash) are the first Kafka consumer group. They do the CPU-heavy work — parse unstructured lines, enrich with metadata, mask PII, and sample out low-value debug — and they scale independently of ES because parsing load and search load are different problems. Each processed line goes two ways: into **Elasticsearch** so it's searchable now, and into the **S3 archive** compressed so it survives cheaply for a year.
+3. **Metrics (separate path).** The host's **Metrics agent** writes numbers straight to the **Time-series DB**, deliberately bypassing Kafka — metrics are already small and aggregated, so the log buffer would add cost without benefit.
+4. **Alerting (async).** The **Alert Evaluator** is the second Kafka consumer group plus a TSDB reader: it runs threshold rules against the TSDB and log-pattern rules against the Kafka stream, and on a match it pages via **PagerDuty / Slack**. Reading Kafka directly means alerts fire even if ES is lagging.
+5. **Read.** An engineer's log search hits **Kibana / Query UI** → Elasticsearch for recent data (older data is fetched from S3 via Athena, in minutes); dashboards hit **Grafana** → the TSDB.
 
-**What lives where:**
-- **Kafka (logs topic):** durable ingest buffer, 72h safe if ES is down + replay; source for 2 consumer groups.
-- **Elasticsearch (hot-warm-cold):** recent 7-30 days of logs, fast search index.
-- **S3 archive:** compressed long-term logs (1 year), ~10x cheaper than ES.
-- **Time-series DB:** numeric metrics, cheaper + faster to aggregate than ES.
-- (**Alert Evaluator** is stateless — it just evaluates the TSDB + Kafka.)
+**What lives where, and why:**
+- **Agent (Filebeat/Fluent Bit)** — the local disk buffer is the single most important piece for NFR1: it tails files and batches + gzips, so a slow network or a down pipeline never propagates back into the app. The app writes to a file; that's all it knows.
+- **Ingest Gateway** — the one place to authenticate and enforce per-tenant quotas, so a noisy neighbour is stopped at the door rather than deep in the pipeline.
+- **Kafka (logs topic)** — the shock absorber. It holds ~72 hours of data so an ES outage means "delayed," not "lost," it gives replay after a bad processor deploy, and it feeds two independent consumer groups (processors and the alert evaluator) from one stream.
+- **Processors** — parse/mask/sample is CPU-heavy and bursty; keeping it separate from ES lets each scale on its own axis.
+- **Elasticsearch (hot/warm/cold)** — the recent 7–30 days, where sub-second free-text search actually matters; it stays small because the long tail lives elsewhere.
+- **S3 archive** — a year of compressed logs at ~10x lower cost than ES; the price you pay is that querying it (Athena) takes minutes, which is fine for old data.
+- **Time-series DB** — numeric metrics, where columnar/compressed storage aggregates far cheaper and faster than scanning text documents.
+- **Alert Evaluator** — stateless on purpose; it owns no data, it just evaluates the TSDB and Kafka, so it's trivial to scale and restart.
 
 ## Step 7: Main flow: from log line to search
 
@@ -160,6 +168,15 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+Start from how each kind of telemetry is written and read, and the right store falls out of each:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Recent logs (7–30 days) | huge write rate, read by free-text + fields over recent time, retention by age | **Elasticsearch, time-based indices** | inverted index gives sub-second search; dropping a whole daily index is a cheap retention knob |
+| Old logs (up to 1 year) | written once, rarely read, read by time range when read at all | **S3 archive, compressed** | ~10x cheaper than ES; minutes-latency via Athena is acceptable for cold data |
+| Metrics (numbers over time) | very high write, read as aggregates ("error rate over 5m") | **Time-series DB** | columnar + Gorilla compression aggregates far cheaper/faster than scanning text docs |
+| Traces (one request's path) | sampled writes, read by `trace_id` | **Jaeger/Tempo on object storage** | sampled volume, keyed lookups, no free-text needed |
+
 ```json
 // ES index template: logs-{tenant}-{date}
 {
@@ -170,9 +187,9 @@ sequenceDiagram
 // settings: shards based on size (~30-50GB per shard), refresh_interval 10s
 ```
 
-- **Time-based indices** (daily / 50GB rollover): retention = index drop; per-document delete is costly.
-- `message` = `text`, the rest `keyword` (filter, aggregation). All-text = double disk.
-- **Metrics:** TSDB (Prometheus/M3/VictoriaMetrics), series = name + tags, Gorilla compression. **Traces:** Jaeger/Tempo on object storage.
+Two choices inside the ES mapping carry their own reasoning. **Time-based indices** (a new index per day, rolling over at ~50GB) mean retention is just "drop the old index" — a metadata operation — instead of deleting hundreds of millions of documents one by one, which Elasticsearch is slow and expensive at. And only `message` is `text` (tokenised for free-text search); everything you filter or aggregate on — service, host, level, trace_id — is `keyword`, because making every field full-text roughly doubles the disk and buys nothing you query.
+
+**Why not just put everything in Elasticsearch?** Because the three telemetry types have genuinely different access patterns, and forcing them into one store makes each worse. Metrics are numbers you aggregate — a TSDB compresses and rolls them up for a fraction of the cost ES would spend indexing them as documents. A year of logs is write-once, read-rarely — paying for ES disk and indexing on data nobody searches is pure waste, so it belongs on S3. Traces are sampled and looked up by key, not searched. ES earns its (expensive) keep only for the one thing it's uniquely good at: fast free-text search over recent logs. Matching each store to its pattern is exactly how you keep the bill down.
 
 ## Step 9: Deep dives (where the interviewer will push)
 

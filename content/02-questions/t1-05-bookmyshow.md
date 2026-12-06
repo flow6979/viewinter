@@ -10,24 +10,26 @@ askedAt: [Amazon, Meta, Uber, Flipkart, Microsoft]
 
 # Design BookMyShow / Ticketmaster
 
-**Ek line me:** movie/event dhoondho, seat chuno, payment karo. Core challenge: **ek seat do logon ko na bike**, aur bade launches pe system crash na ho.
+**Ek line me:** user movie ya event dhoondhta hai, live seat map dekhta hai, kuch seats hold karta hai, aur pay karta hai — aur ticket sirf usi ki honi chahiye, kisi aur ki nahi. Poora interview ek waade aur ek spike pe simat jaata hai: **ek seat do logon ko kabhi na bike, aur Avengers first-day-first-show ki bheed me system zinda rahe.**
 
-**Is question me interviewer kya check karta hai:** contention (locks), consistency vs availability, peak traffic (Avengers first-day-first-show).
+**Interviewer asal me kya dekhta hai:** kya tum ek feature jo dekhne me simple CRUD lagta hai usme asli dikkat pehchaan sakte ho — *ek shared resource pe contention*, matlab ek seat, bahut saare khareedaar, ek hi millisecond pe. Iska matlab: kab availability se zyada consistency chunni hai, seat ko bina DB row 10 minute lock kiye kaise hold karna hai, aur achanak aaye lakh-user spike ko booking path pighlaane se kaise rokna hai.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
 
+BookMyShow bada hai — search, seat maps, payments, offers. Pehle 3-4 min me ise un hisson tak chhota karo jo design weight uthate hain. Neeche har jawab koi asli decision palatta hai, isliye draw karne se pehle poochho:
+
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
-| "Search, seats, booking scope? Payment third-party?" | Haan | Payment internals nahi |
-| "Seat hold kitni der? 10 min?" | Haan, 10 min | Redis TTL = 10 min |
-| "Double booking zero → consistency > availability?" | Haan | SQL + locks |
-| "Search/browse me thoda stale chalega?" | Haan | Read replica + cache, eventual |
-| "Scale? Peak?" | ~10M DAU, popular show pe 1 lakh+ ek saath | Virtual waiting queue |
-| "Recommendations, reviews, food?" | Nahi | Out of scope |
+| "Search, seats, booking scope? Payment third-party?" | Haan | Booking engine humara, par payment gateway black box — flow banta hai hold → kahin aur pay → webhook pe confirm |
+| "Seat hold kitni der? 10 min?" | Haan, 10 min | 10-min hold DB row lock nahi ho sakta (connection pin ho jaayega); ye Redis key banta hai 10-min TTL ke saath |
+| "Double booking zero → consistency > availability?" | Haan | Booking CP problem hai: ek seat do baar bechne se behtar error do — isliye write path SQL me hard constraint ke saath |
+| "Search/browse me thoda stale chalega?" | Haan | Reads replica + cache se, eventually consistent; sirf final booking write strict |
+| "Scale? Peak?" | ~10M DAU, popular show pe 1 lakh+ ek saath | Average mamooli hai; launch spike hi poori problem hai, aur ye virtual waiting queue force karta hai |
+| "Recommendations, reviews, food?" | Nahi | Out of scope — contention story pe tike rehte hain |
 
-> **Bolo:** "3 flows: search, seat map, book seats. Booking pe strong consistency, search pe availability + low latency."
+> **Bolo:** "Teen flows: search, seat map, aur book. Booking pe strong consistency chahiye; search aur browse consistency ko availability aur low latency ke liye trade kar sakte hain."
 
 ## Step 2: Requirements
 
@@ -38,22 +40,24 @@ askedAt: [Amazon, Meta, Uber, Flipkart, Microsoft]
 
 **Out of scope:** payment internals, recommendations, reviews, food, dynamic pricing.
 
-**Non-functional (priority order me)**
-1. **No double booking:** ek seat = ek booking (strong consistency)
-2. **Availability:** search aur browse 99.99%
-3. **Latency:** search p99 < 500 ms, hold p99 < 200 ms
-4. **Scale:** 10M DAU, ~100:1 read/write, launch pe 1 lakh users/min ek show pe
+**Non-functional — priority order me.** Ye order har aage ke trade-off ko chalaata hai, isliye soch-samajh ke bolo:
+1. **No double booking, sabse upar.** Ek seat matlab theek ek confirmed booking. Ye correctness guarantee hai, performance nahi — isiliye booking write strongly consistent hai aur database constraint se backed, sirf application logic se nahi.
+2. **Search aur browse ki availability (99.99%).** Browse karne wale khareedne walon se bahut zyada hote hain, aur browse ka outage aisa dikhta hai jaise poori site down hai. Ye reads tab bhi up rahein jab booking primary struggle kar raha ho, kyunki ye ek alag replicated path pe hain.
+3. **Latency.** Search p99 < 500 ms aur hold p99 < 200 ms, kyunki hot launch pe slow seat-selection screen pe hi user gussa karke nikal jaate hain. Holds *khaas kar load me* fast hone chahiye — tabhi contention peak pe hota hai.
+4. **Scale.** 10M DAU, lagbhag 100:1 read/write, aur launch pe ek show pe ek minute me 1 lakh tak users. Average chhota hai; wahi concentrated spike architecture decide karta hai.
 
-**CAP choice:** booking CP: Postgres primary down → error, double booking se behtar. Search + seat map AP; final check booking pe.
+**CAP choice:** booking write **CP** hai — Postgres primary na mile to double sell ka risk lene se behtar error do, isliye failover ke dauraan booking ruk jaati hai. Search aur seat map **AP** hain — replica + cache se serve, thoda stale allowed, aur asli authoritative check booking ke pal pe.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-- Reads: 10M DAU × ~10 = **100M/day ≈ 1,200 QPS**, peak 10x ≈ 12K → cache zaroori.
-- Bookings: ~1M/day ≈ **12/sec** → ek SQL DB kaafi.
-- Launch: 1 lakh users, ek show, ek minute. **Asli problem yahi**, average nahi.
-- Catalog chhota (kuch hazaar movies, ~1 lakh shows/day), structured filters → Postgres index + cache.
+Estimation apne aap me matlab nahi rakhta. Har number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
 
-> **Bolo:** "Problem throughput nahi, ek seat pe contention aur sudden spike hai."
+- **Read average aasaan hai; use bas cache chahiye.** 10M DAU ×~10 pages = **~100M reads/day ≈ 1,200 QPS**, aur 10x peak ~12K QPS. Ek database 12K QPS seat-map + search reads aaram se serve nahi kar sakta, isliye yahi number reads ke aage **cache + read replica** lagvaata hai — data bada nahi, read fan-out bada hai.
+- **Bookings chhoti hain — ek SQL DB sach me kaafi hai.** ~1M bookings/day sirf **~12 writes/sec**. Ye zor se bolna zaroori hai: isse interviewer ko dikhta hai ki tum Cassandra ya sharding tab nahi uthaoge jab ek Postgres primary write volume aaram se sambhal le. Yahan write problem *contention me correctness* hai, throughput nahi.
+- **Launch spike hi asli design driver hai.** 1 lakh users, ek show, ek minute. Ye QPS ka khel nahi — ye thundering herd hai jo ek hi few-hundred seats pe tooti padti hai. Yahi concentration **virtual waiting queue** force karta hai jo users ko control waves me andar leti hai, kyunki ek show ke rows pe contention ko koi autoscaling theek nahi karta.
+- **Catalog chhota aur structured hai.** Kuch hazaar movies, ~1 lakh shows/day, city/movie/date se query — chhote dataset pe structured filters. Ye **Postgres index + cache** kehta hai, Elasticsearch jaisa alag search cluster nahi.
+
+> **Bolo:** "Yahan challenge throughput nahi — bookings sirf ~12/sec hain. Ye ek seat pe contention aur ek popular show pe sudden spike hai."
 
 ## Step 4: Core entities
 
@@ -88,7 +92,16 @@ POST /bookings/confirm {holdId, paymentToken}       → {bookingId, status}
 
 ## Step 6: High-level design
 
-**Simple v1:** service + Postgres (indexed query, seat status column, booking ek txn), 12 bookings/sec pe FRs pure. Todta hai: 12K peak reads → Redis + read replica; 1 lakh users ek show → Redis holds + waiting room (row lock contention nahi); ticket send booking slow na kare → outbox + worker.
+Live design ka sabse saaf tareeka: sabse simple cheez banao, phir Step 3 ka har number use todo. Isse interviewer ko dikhta hai ki tum complexity tabhi lete ho jab koi asli requirement maange.
+
+**v1 — strawman.** Ek service ek Postgres ke aage. Search ek indexed query; seat map ek `status` column; booking ek single transaction jo free seats ko booked karta hai. Ye sach me saari functional requirements pura karta hai, aur ~12 bookings/sec pe theek chalega — ye bolo, kyunki ye dikhata hai ki tum over-engineer nahi karte. Ab ise ek-ek requirement se todo:
+
+1. **12K peak reads single database ko kuchal dete hain.** Browse aur seat-map reads writes ke 100x hain aur ~12K QPS tak spike karte hain; ye sab booking primary pe daalna un writes ko hi bhookha maar dega jinhe wo primary chahiye. → Ek alag **Show Service** nikaalo jo **Postgres read replica** se padhe aur aage **Redis cache** ho. Reads thoda stale chalega (AP), to ye safe hai, aur primary us ek kaam ke liye free rehta hai jise consistent hona hai.
+2. **10-minute hold database lock nahi ho sakta.** Natural instinct — user pay karte waqt `SELECT ... FOR UPDATE` — ek seat ke liye 10 minute tak DB connection pin kar dega; kuch hazaar concurrent holds aur connection pool khatam. → Hold ko **Redis** me daalo `SET hold:show:seat NX PX 600000`: atomic, fast, aur TTL khatam pe khud release — abandoned checkout bina kisi cleanup job ke seat free kar deta hai.
+3. **1 lakh users ek show pe pura contention hai.** Redis holds ke saath bhi, lakh log few-hundred seats ke liye race karte hue same keys aur rows ko hammer karte hain. → Booking flow ke aage ek **virtual waiting room** (Redis sorted set) lagao jo ek baar me kuch hazaar users andar bhejta hai. Baaki "line me #2,341" dekhte hain, crashed page nahi — spike waves me smooth ho jaata hai jise booking path sach me sambhal sakta hai.
+4. **Ticket bhejna booking ko slow na kare.** Agar booking transaction hi inline SMS/email provider ko call kare, to slow provider har booking slow kar dega. → Booking transaction ke andar ek **outbox row** likho aur ek alag **notification worker** ko retries ke saath ticket async bhejne do. Booking us pal commit hoti hai jab seat secure ho jaati hai.
+
+Isi reasoning se ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -106,27 +119,18 @@ flowchart LR
   W --> SMS["SMS / email provider"]
 ```
 
-**FR mapping:** FR1 + FR2 → Show Service + Redis + read replica. FR3 → Booking Service + Redis holds + Postgres primary + outbox worker.
+**Ek booking ko diagram me chalao:**
+1. **Browse aur seat chuno (read).** Client gateway se Show Service tak jaata hai, jo pehle Redis cache dekhta hai aur miss pe Postgres replica se padhta hai — search `pg_trgm` use karta hai (to "avengr" bhi match karta hai), aur seat map replica se aata hai. Yahan ek-do second stale chalega; asli check booking pe hota hai.
+2. **Hold.** User seats tap karta hai aur Booking Service Redis me `SET hold:show:seat NX PX 600000` chalata hai. Success pe `holdId` aur 10-min expiry milti hai; user bhatak jaye to TTL khatam hoti hai aur seat chupchaap pool me laut aati hai.
+3. **Confirm (write).** User external gateway pe pay karta hai, jo webhook se callback karta hai. Success pe Booking Service ek single Postgres primary transaction me booking insert karta hai — `UNIQUE(show_id, seat_id)` constraint hi wo hard guarantee hai jo double sell rokti hai — *usi* transaction me outbox row likhta hai, phir Redis hold DEL karta hai. Primary read replica ko replicate karta hai to seat map update ho jaata hai.
+4. **Notify (async).** Notification worker pending outbox rows uthata hai aur ticket SMS/email pe retries ke saath bhejta hai. Slow provider SMS late karta hai, booking kabhi nahi.
 
-**Har component kyun** (alternatives Step 10 me):
-- **API Gateway:** auth, rate limit, bots.
-- **Show vs Booking Service:** read ~100x + AP, booking CP (saari consistency yahin); alag scale.
-- **`pg_trgm`:** "avengr" jaisa typo sambhalta.
-- **Redis:** holds + waiting room + cache.
-- **Outbox + worker:** outbox row booking txn me, worker retries ke saath SMS/email; dual-write solve.
-
-**Flow (kaise behta hai):**
-1. **Search + seat map (read):** Client → Gateway → Show Service. Show Service pehle Redis cache dekhta, miss pe Postgres read replica se (search `pg_trgm`, seat map). Thoda stale chalega (AP).
-2. **Hold:** Client → Gateway → Booking Service → Redis `SET hold:show:seat NX PX 600000`. OK → holdId + 10 min expiry; TTL khatam pe seat khud free.
-3. **Confirm (write):** payment success (gateway webhook) pe Booking Service ek Postgres primary txn me booking insert karta — `UNIQUE(show_id, seat_id)` double booking rokta — aur usi txn me outbox row likhta, phir Redis hold DEL. Primary → read replica replicate.
-4. **Notify (async):** Notification worker outbox se pending rows padh ke SMS/email provider ko bhejta, retries ke saath; booking slow nahi hoti.
-
-**Kya kahan rehta hai:**
-- **Postgres primary:** bookings + seats ka source of truth, `UNIQUE(show_id, seat_id)`, idempotency key, outbox table — saari strong consistency yahin.
-- **Postgres read replica:** search aur seat-map reads (eventual).
-- **Redis:** seat holds (short TTL) + waiting room + hot cache; down ho to bhi DB constraint safe.
-- **Payment Gateway:** external charge + webhook.
-- **Notification worker → SMS/email:** outbox-driven ticket delivery.
+**Kya kahan rehta hai, aur kyun:**
+- **Postgres primary** — bookings aur seats ka ek source of truth. Isi me `UNIQUE(show_id, seat_id)` constraint, unique idempotency key, aur outbox table hai, kyunki *saari* strong consistency ek jagah honi chahiye jo use transactionally enforce kar sake.
+- **Postgres read replica** — 12K QPS search aur seat-map reads absorb karta hai. Ye thoda lag kar sakta hai, jo browse traffic ke liye bilkul acceptable hai aur load primary se door rakhta hai.
+- **Redis** — teen short-lived, hot workloads: seat holds (TTL-based auto-release), waiting room (fair FIFO admission ke liye sorted set), aur read cache. Isme kisi ko durability nahi chahiye; Redis wipe ho jaye tab bhi DB constraint double booking rokta hai.
+- **Payment Gateway** — external charge aur success/failure webhook; card data hum kabhi store nahi karte.
+- **Notification worker → SMS/email** — outbox-driven ticket delivery, decoupled taaki provider latency kabhi booking path ko na chhue.
 
 ## Step 7: Main flow: seat book karna
 
@@ -151,6 +155,16 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+"Mujhe kaunsa DB pasand hai" se mat shuru karo. Har data ka access pattern likho, aur usse sahi store apne aap niklega:
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| Shows, venues, movies, seat inventory | chhota, relational, read-heavy, city/movie/date se filter | **Postgres + Redis cache** | chhota structured catalog jaha indexes aur joins kaam aate; hot seat maps cache karo taaki browse fast rahe |
+| Bookings + booked seats | ~12 writes/sec, par har seat per exactly-once | **Postgres primary** + `UNIQUE(show_id, seat_id)` | wahi ek jagah jaha correctness maayne rakhti; DB constraint hi akeli cheez hai jo sach me double-sell nahi kar sakti |
+| Seat holds | hazaaron short-lived keys, atomic set, 10 min me auto-expire | **Redis** with TTL | in-memory speed aur native expiry; hold temporary state hai, truth ka record nahi |
+| Waiting room | lakh users fairly ordered, waves me admit | **Redis sorted set** | O(log N) rank/pop, fair FIFO, kuch durable nahi chahiye |
+| Ticket delivery intent | per booking ek row, worker ek baar consume kare | **Postgres outbox table** | booking txn me likhi to lose nahi ho sakti, async poll + send |
+
 ```sql
 bookings(id PK, user_id, show_id, status, payment_id, idempotency_key UNIQUE, created_at)
 booking_seats(booking_id, show_id, seat_id, UNIQUE(show_id, seat_id))
@@ -160,29 +174,25 @@ booking_seats(booking_id, show_id, seat_id, UNIQUE(show_id, seat_id))
 outbox(id PK, booking_id, type, payload, status, created_at)   -- same transaction me likho
 ```
 
-`UNIQUE(show_id, seat_id)` sabse important line: DB khud double booking rokta hai.
+`UNIQUE(show_id, seat_id)` poore design ki sabse important line hai: Redis me ya application me chahe jo race ho, database khud physically same seat do baar record karne se mana kar deta hai.
+
+**Sab kuch ek DB me — ya ek NoSQL store me — kyun nahi?** Booking write ko ek multi-row ACID transaction chahiye (booking insert karo, uski seats insert karo, outbox likho, sab ya kuch nahi) aur ek hard uniqueness guarantee. Cassandra ya DynamoDB scale dete hain par multi-row transactions kamzor, to uniqueness tumhe application code me dobara banani padegi — wahi cheez jo contention me double-sell karti hai. Postgres ye free me deta hai, aur ~12 writes/sec pe wo scale kabhi chahiye hi nahi jo NoSQL khareedta. Ulta, holds aur waiting room high-churn, millisecond, throwaway state hain — unhe Postgres me daalna matlab us data pe row locks aur write amplification jise hum khushi se kho sakte hain. To har store wahi kare jisme wo achha hai: Postgres correctness ke liye, Redis hot ephemeral speed ke liye.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
 ### 9.1 Double booking kaise rokoge?
 
-**NFR:** no double booking (strong consistency).
+**Kaunsi requirement:** top NFR — ek seat, ek booking, race chahe jo bhi ho.
 
-Do layers:
-1. **Redis hold** (`SET NX PX`): fast, temporary, 10 min me auto-expire.
-2. **DB unique constraint:** final truth. Redis crash ya hold expire ke baad late payment, tab bhi do bookings nahi.
+Problem ye hai ki do users ek hi pal me same seat tap kar sakte hain, aur payment minutes baad hoti hai, to tum sirf check-then-write nahi kar sakte. Approach hai do layers jo alag windows cover karti hain. **Redis hold** (`SET NX PX`) common case fast handle karta hai: pehla tap key atomically jeet leta hai, doosra turant reject, aur hold 10 min me auto-expire to kuch leak nahi hota. Par Redis crash ho sakta hai, ya payment hold expire hone ke *baad* aa sakti hai jab seat kisi aur ko chali gayi — isliye **DB unique constraint** `UNIQUE(show_id, seat_id)` final, non-negotiable truth hai: upar sab kuch galat ho jaye tab bhi database same seat do baar insert nahi kar sakta. Jo edge case khud bolna banta hai: payment success par DB insert fail ho jaye kyunki gap me seat kisi aur ne le li — tab **auto-refund**. Ise bina poochhe uthana strong signal hai.
 
-> Payment success, DB insert fail (seat kisi aur ki) → **auto refund**. Ye edge case khud bolo, strong signal.
-
-**Trade-off:** do jagah state + rare refund path ↔ fast holds + DB pe guaranteed correctness.
+*Trade-off:* ab state do jagah hai aur ek rare refund path uthate ho, badle me holds fast *aur* correctness database pe guaranteed.
 
 ### 9.2 Avengers launch: 1 lakh log, 1 minute
 
-**NFR:** spike me bhi availability, hold p99 < 200 ms.
+**Kaunsi requirement:** spike ke *dauraan* availability aur hold p99 < 200 ms, sirf average din pe nahi.
 
-- **Virtual waiting queue:** token + Redis sorted set; ~5,000 ek baar me andar, baaki "line me #2,341".
-- Seat map **CDN/Redis cache** se, DB pe nahi.
-- Gateway pe per-user rate limit + CAPTCHA (bots).
+Problem total throughput nahi — ek lakh users ek show ki few-hundred seats pe saath min me tooti padte hain, sab same Redis keys aur DB rows ke liye race karte hue. Services ko autoscale karna help nahi karta, kyunki bottleneck shared state pe contention hai, CPU nahi. Approach hai *admission* control karna: ek **virtual waiting queue** jo Redis sorted set pe tiki hai sabko line me rakhti hai aur ~5,000 ek baar me asli booking flow me bhejti hai, baaki ko live "line me #2,341" dikhta hai. Wait ke dauraan jo seat map dikhta hai wo **cache/CDN** se aata hai, DB se nahi, aur gateway **per-user rate limit + CAPTCHA** lagata hai taaki bots poora hall na uthayein.
 
 ```mermaid
 flowchart LR
@@ -191,25 +201,23 @@ flowchart LR
   WQ -. "position update via SSE" .-> U
 ```
 
-**Trade-off:** users ka wait ↔ no crash + fair FIFO.
+*Trade-off:* users thoda wait karte hain, badle me system up rehta hai aur logon ko collapse hone ki jagah fair FIFO order me admit karta hai.
 
 ### 9.3 Seat map live kaise dikhe?
 
-**NFR:** availability, thoda stale chalega (AP).
+**Kaunsi requirement:** browse ke liye availability; thoda stale map chalega (AP).
 
-- Simple: 5 sec polling, cache se sasta.
-- Better: hold pe **SSE/WebSocket** push, sirf popular shows ke liye.
+Problem ye hai ki hot show pe seats lagataar hold aur release hoti rehti hain, to seat map snapshot seconds me stale ho jaata hai — par lakh viewers ke liye use perfectly live rakhna mehenga hai. Pragmatic approach hai **cache se 5-second polling**, jo sasta aur kaafi hai: worst case user ek aisi seat tap karta hai jo abhi hold hui aur use dobara chunne bol dete hain. Sach me hot shows ke liye **SSE/WebSocket push** pe upgrade kar sakte ho jo seat hold hote hi map update kare — par sirf wahin, kyunki aam shows ke liye connection cost worth nahi.
 
-**Trade-off:** 5 sec stale map ↔ simple, sasta.
+*Trade-off:* ek map jo ~5 sec stale ho sakta hai, badle me ek simple, sasta read path jo poore catalog pe scale karta hai.
 
 ### 9.4 Payment double charge na ho
 
-**NFR:** exactly-once jaisa charge, retries ke baad bhi.
+**Kaunsi requirement:** effectively exactly-once charge, chahe client ya gateway retry kare.
 
-- Har confirm pe **Idempotency-Key**; key pehle aayi thi → purana result return.
-- Webhook duplicate bhi aa sakta → `payment_id` unique.
+Problem ye hai ki networks retry karte hain: client confirm dobara bhej sakta hai, aur payment gateways khushi se same webhook do baar deliver karte hain. Approach hai dono taraf idempotency. Har confirm pe ek **Idempotency-Key**; wo key pehle dekhi to charge dobara karne ki jagah original booking result return karo. Aur kyunki webhook khud duplicate ho sakta hai, bookings table me `payment_id` **unique** hai, to repeated webhook no-op ban jaata hai, doosri booking nahi.
 
-**Trade-off:** idempotency keys store ↔ safe retry.
+*Trade-off:* har confirm pe idempotency keys store aur lookup karte ho, badle me retries hamesha safe.
 
 ## Step 10: Decision table (kya chuna, kyun, kya nahi)
 

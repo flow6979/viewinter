@@ -10,13 +10,15 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 # Design Distributed Job Scheduler (Cron at Scale)
 
-**Ek line me:** jobs (one-time, delayed, cron "har din 2 baje") sahi time pe workers pe chalao, retries ke saath, na miss, na (jitna ho sake) double.
+**Ek line me:** users jobs register karte hain — one-time, delayed, ya recurring cron ("har din 2 baje") — aur system har ek ko uske due time pe kisi worker pe chalata hai, fail pe retries ke saath. Poora interview teen waadon pe tika hai: **due job kabhi na chhute, crashed worker ka job uthaya aur pura kiya jaaye, aur same job user ko dikhne wale tareeke se do baar na chale.**
 
-**Interviewer kya check karta hai:** due jobs dhoondhna, crash recovery (leases), at-least-once + idempotency, retries/DLQ, scheduler SPOF nahi.
+**Interviewer asal me kya dekhta hai:** kya tum "ek cron box loop chalata hai" ko ek reliable, horizontally scalable system me badal sakte ho — due jobs sasta dhoondhna, leases se crash recovery, midnight burst sambhalna, aur bina single point of failure ke at-least-once + idempotency.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
+
+"Job scheduler" ek `cron` box se lekar Airflow tak kuch bhi ho sakta hai, isliye pehle kuch min me scale aur guarantees pin karo. Neeche har jawab architecture badalta hai, isliye draw karne se pehle poochho:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -39,21 +41,23 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 **Out of scope:** job DAG/dependencies, job code build/deploy, multi-region active-active.
 
-**Non-functional (priority order me)**
-1. **Reliability:** due job miss nahi (durable), at-least-once, duplicates rare
-2. **Timeliness:** due time se p99 < 2 sec me start
-3. **HA:** 99.99%, scheduler/worker crash pe chalta rahe
-4. **Scale:** 10M executions/day, midnight 10K/sec burst
+**Non-functional — priority order me.** Ye order har aage ke trade-off ki reedh hai, isliye soch-samajh ke bolo:
+1. **Reliability sabse upar.** Jo job due hai wo chupchap drop nahi honi chahiye. Matlab schedule durable store me ho aur delivery at-least-once — miss se achha ek rare duplicate run.
+2. **Timeliness.** Job apne due time se p99 < 2 sec me start ho; ek payment retry jo 10 min late fire kare wo lagbhag na-fire karne jaisi hi buri hai. Isiliye "due jobs dhoondho" ka path sasta hona chahiye, full-table scan nahi.
+3. **HA — no SPOF.** 99.99%, aur system scheduler/worker crash pe chalta rahe. Ek dead scheduler apne jobs ko lambe time tak freeze na kare.
+4. **Scale + burst.** 10M executions/day chhota lagta hai, par cron round times pe align hota hai, isliye asli target ~10K/sec midnight spike hai, average nahi.
 
-**CAP choice:** scheduling → consistency: partition me scheduler ruke (job late) chalega, do schedulers ek bucket nahi → leader lease strongly consistent store me.
+**CAP choice:** scheduling ke liye hum availability ke upar **consistency** chunte hain. Partition me ek scheduler ruk sakta hai (uske jobs thode late chalein), par do schedulers ek hi bucket claim karke double-fire kabhi na karein — isliye leadership strongly consistent store me rakhte hain, aur lateness ki keemat accept karte hain.
 
-## Step 3: Estimation (sirf jo design badle)
+## Step 3: Estimation — sirf woh numbers jo design badlein
 
-- 10M/day ≈ **120/sec avg**, par cron round times pe (00:00, har ghanta) → **10K/sec peak**. Burst ke liye design.
-- ~1 KB/record → 10 GB/day history; 30 din → 300 GB, partition by day.
-- Har second `WHERE run_at <= now()` full table pe slow → time-bucket index.
+Estimation apne aap me matlab nahi rakhta. Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
 
-> **Bolo:** "Average kuch nahi; problem midnight burst aur crash pe no miss, no double."
+- **Average dhoka hai; burst asli kahani hai.** 10M/day sirf **~120/sec average** hai — ek box loop me chala le. Par cron jobs round times pe cluster karte hain (00:00, har ghante ki shuruaat), isliye asli load **~10K/sec midnight spike** hai. Ye ~80× burst hi design force karta hai: "ek scheduler loop me poll" khatam, aur sharding chahiye taaki spike machines me bant jaaye.
+- **History badhti hai, isliye storage day se partition.** ~1 KB per execution record pe 10M/day = **~10 GB/day**; 30 din rakho to **~300 GB**. Postgres ke liye theek, par matlab executions table ko **day se partition** karo taaki purane partitions sasta drop/archive ho, slow `DELETE` nahi.
+- **Naive "due jobs dhoondho" query hi bottleneck hai.** Har second `WHERE run_at <= now()` poore table pe sab kuch re-scan karta hai. Fix ek **time-bucket index** hai: `scheduled_at` ko bucket me round karo aur sirf current bucket padho — full scan se chhota indexed read ban jaata hai.
+
+> **Bolo:** "Average kuch nahi; poori problem midnight burst + do reliability guarantees hai — no miss, aur worker crash pe no double run."
 
 ## Step 4: Core entities
 
@@ -83,7 +87,16 @@ POST   /executions/{execId}/complete {status, output}  (worker)
 
 ## Step 6: High-level design
 
-**Simple v1:** Postgres + workers seedha `SELECT ... WHERE scheduled_at <= now() FOR UPDATE SKIP LOCKED LIMIT 10` poll; hazaar jobs/min tak kaafi. 10K/sec burst + ~1000 workers polling → scheduler + SQS; 40K writes/sec → shards.
+Live design ka sabse saaf tareeka: sabse simple cheez banao, phir har requirement se use todo. Isse interviewer ko dikhta hai ki tum complexity tabhi lete ho jab koi asli number maange.
+
+**v1 — strawman.** Ek Postgres `executions` table, aur workers use seedha `SELECT ... WHERE scheduled_at <= now() FOR UPDATE SKIP LOCKED LIMIT 10` se poll karte hain, job chalate hain, done maark karte hain. `SKIP LOCKED` safe concurrency de deta hai, aur ye sach me hazaar jobs/min tak chalta hai — ye bolna plus point hai, tum over-engineer nahi karte. Ab ise ek-ek requirement se todo:
+
+1. **~1000 workers ek hi table poll karein to wo melt ho jaata hai.** Har worker har second `FOR UPDATE SKIP LOCKED` hammer kare = lock contention aur bekar scans. → Do kaam alag karo: ek chhota **Scheduler** decide kare *kya* due hai aur queue me daale; ek bada **worker pool** sirf queue drain kare. Workers us hot "find due" query ko chhute hi nahi.
+2. **Midnight burst ek scheduler pe nahi chadhta.** 10K/sec ek scheduler se, aur uska crash sab freeze kar de. → Data ko `hash(job_id)` se **shard** karo aur **har shard ka ek Scheduler leader** chalao, taaki burst N taraf bante aur koi shard ek process pe depend na ho.
+3. **Crashed worker ka job lose nahi hona chahiye.** Worker mid-run mare to wo execution gayab nahi ho sakti. → Jobs ko **lease** (queue ka per-message visibility timeout) + ek **lease reaper** ke saath chalao, taaki un-acked job dobara visible ho aur doosra worker retry kare.
+4. **At-least-once matlab job do baar chal sakti hai.** Retries aur reaping se same execution ek se zyada baar fire ho sakti hai. → Har execution ko stable **`exec_id`** idempotency key do aur rows **conditional** update karo (fencing token ke saath), taaki zombie worker ka late result reject ho aur user ko ek hi effect dikhe.
+
+Isi reasoning se ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -98,24 +111,21 @@ flowchart LR
   RP["Lease reaper"] --> DB
 ```
 
-**Har component kyun:** (FR1/FR4 → Job API + Postgres, FR2 → Scheduler + SQS + Workers, FR3 → backoff rows + DLQ)
-- **Postgres, `hash(job_id)` sharded:** conditional updates (status, fencing) + `UNIQUE`. ~4 writes/execution × 10K/sec = 40K/sec → kuch shards.
-- **Scheduler leader per shard:** har second current bucket ke due rows `QUEUED` → SQS. Leader **DB lease row** se (`UPDATE shard_leases SET owner=me, expires=now()+10s WHERE expires < now()`); Postgres strongly consistent hai, alag etcd/ZK nahi.
-- **SQS (Kafka nahi):** task distribution → per-message visibility timeout (= lease), retries, DLQ built-in.
-- **Lease reaper:** expired lease wale `RUNNING` rows → `SCHEDULED`.
-- **DLQ:** SQS redrive, manual inspection.
+Requirements se map: FR1/FR4 (jobs manage + inspect) → Job API + Postgres; FR2 (due time pe chale) → Scheduler + SQS + Workers; FR3 (retries/DLQ) → backoff rows + DLQ.
 
-**Flow (kaise behta hai):**
-1. **Create (write):** Client → Job API → `INSERT` job + pehla execution row Postgres me (`hash(job_id)` shard), status `SCHEDULED`. Yahi source of truth.
-2. **Schedule (background):** har shard ka Scheduler leader (DB **lease row** jeet ke) har second current bucket ke due rows `QUEUED` karke SQS ready queue me daalta hai.
-3. **Run (background):** Worker pool SQS se message uthata hai, row ko conditional update se `RUNNING` + **fencing token** set karta hai, job chalata hai, phir `SUCCEEDED`/`FAILED` Postgres me likhta hai. Visibility timeout = lease.
-4. **Retry / fail:** FAILED → backoff ke saath wapas `SCHEDULED`; max attempts ke baad SQS DLQ me.
-5. **Reaper:** Lease reaper expired lease wale `RUNNING` rows ko `SCHEDULED` kar deta hai taaki crashed worker ka job dobara chale (idempotency fencing token se).
+**Ek request ko diagram me chalao:**
+1. **Create (write).** Client → Job API → job definition + uska pehla execution row Postgres me `INSERT`, `hash(job_id)` shard pe, status `SCHEDULED`. Postgres source of truth hai; kuch bhi kisi aur cheez se nahi chalta.
+2. **Schedule (background).** Har shard ka Scheduler leader har second jaagta hai, sirf current time bucket padhta hai, aur due rows ko conditional `UPDATE` se `SCHEDULED` se `QUEUED` karta hai, har ek SQS ready queue me daalta hai. Ye *leader* isliye hai taaki ek shard pe do schedulers same job double-enqueue na karein.
+3. **Run (background).** Worker message uthata hai, row ko conditional update se `RUNNING` karta hai aur ek **fencing token** stamp karta hai, handler chalata hai, phir `SUCCEEDED`/`FAILED` likhta hai. SQS visibility timeout hi lease hai — jab tak worker message rakhta hai, use koi aur nahi dekhta.
+4. **Retry / fail.** Fail pe row wapas `SCHEDULED`, exponential backoff `scheduled_at` ke saath; `max_retries` ke baad SQS DLQ me owner alert ke saath.
+5. **Reaper.** Worker mid-run crash kare to uski lease expire hoti hai; Lease reaper un atke `RUNNING` rows ko wapas `SCHEDULED` karta hai taaki doosra worker retry kare — aur fencing token dead worker ke late write ko state corrupt karne se rokta hai.
 
-**Kya kahan rehta hai:**
-- **Postgres (sharded):** jobs + executions ka source of truth — schedule, status, attempts, fencing token.
-- **SQS ready queue:** ready-to-run jobs; per-message visibility timeout retry/lease deta hai.
-- **SQS DLQ:** max-retry ke baad fail jobs, manual inspection ke liye.
+**Kya kahan rehta hai, aur kyun:**
+- **Postgres, `hash(job_id)` sharded** — jobs aur executions ka source of truth (schedule, status, attempts, fencing token). Humein conditional updates (`WHERE status='SCHEDULED'`) aur ek `UNIQUE(job_id, scheduled_at)` chahiye taaki "per due time exactly ek run" ek invariant ho jise DB enforce kare — bilkul jo relational store achha karta hai. ~4 writes per execution × 10K/sec = ~40K writes/sec, kuch shards sambhal lete hain.
+- **Scheduler leader per shard** — ek chhota process jo "kya due hai" ko har second queue messages me badalta hai. Leadership ek **DB lease row** se (`UPDATE shard_leases SET owner=me, expires=now()+10s WHERE expires < now()`); Postgres already strongly consistent hai, to leader election muft, alag etcd/ZooKeeper cluster chalane ki zaroorat nahi.
+- **SQS ready queue (Kafka nahi)** — ye task *distribution* hai, event log nahi. SQS per-message ack, ek visibility timeout (jise hum lease banate hain), aur built-in retry/DLQ deta hai. Kafka ka per-partition ordering aur replay yahan kuch nahi deta aur per-message ack ki kami nuksan karti.
+- **Lease reaper** — safety net jo "worker chupchap mar gaya" ko "job retried" me badalta hai, expired leases sweep karke.
+- **DLQ** — poison jobs (har attempt fail) alert aur manual replay ke liye park, taaki ek bura job poori lane block na kare.
 
 ## Step 7: Main flow: due job se completion tak
 
@@ -140,6 +150,13 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+"Mujhe kaunsa DB pasand hai" se mat shuru karo. Yahan access patterns ye hain: job ek baar likho, har run ka ek execution row banao, aur — hot wala — har second bilkul wahi rows padho jo abhi due hain. Yahi aakhri pattern schema banata hai.
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| Job definitions | kam likhe, create/inspect pe read, relational | **Postgres** | chhota config data; handler, cron expr aur retry policy relational row me |
+| Executions | per-run row, states me flip, har second `(shard, bucket)` se read | **Postgres (sharded, day-partitioned)** | conditional updates + uniqueness invariant chahiye; time-bucket index "find due" ko chhota read banata hai |
+
 ```sql
 jobs(job_id PK, owner, type, cron_expr, handler, payload, max_retries, timeout_sec, enabled)
 executions(exec_id PK, job_id, time_bucket, scheduled_at, status, attempt,
@@ -148,9 +165,9 @@ executions(exec_id PK, job_id, time_bucket, scheduled_at, status, attempt,
 INDEX (shard_id, time_bucket, status)
 ```
 
-- `time_bucket` = `scheduled_at` minute/second me round; scheduler sirf current bucket padhe.
-- `UNIQUE(job_id, scheduled_at)`: do schedulers galti se chalein tab bhi same cron run do baar nahi.
-- Cassandra `(shard_id, time_bucket)` sirf lakhs writes/sec pe (Airbnb/Uber scale), 40K/sec pe nahi.
+Do fields design chalate hain. `time_bucket` = `scheduled_at` second/minute me round, to scheduler ki per-second query full-table scan nahi balki ek bucket ka indexed read hai. Aur `UNIQUE(job_id, scheduled_at)` "same cron run do baar nahi ban sakta" ko ek invariant banata hai jise database enforce kare — to failover me do schedulers pal bhar overlap karein tab bhi doosra insert simply fail ho jaata hai, double-fire nahi.
+
+**Cassandra kyun nahi, ya pure queue kyun nahi?** Cassandra linear write scaling deta hai, par yahan hum bilkul usi par tike hain jahan wo kamzor hai: conditional updates (status/fencing transitions) aur uniqueness constraint. Inhe emulate karne wale lightweight transactions (LWT) slow hain, aur hum sirf ~40K writes/sec pe hain — sharded Postgres ke andar. Cassandra ka `(shard_id, time_bucket)` layout tabhi jagah banata hai jab lakhon writes/sec hon (Airbnb/Uber scale). Pure queue "is job ki history dikhao" ka jawab nahi de sakti ya schedule durable nahi rakh sakti, isliye DB source of truth rehta hai aur queue sirf hand-off hai.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

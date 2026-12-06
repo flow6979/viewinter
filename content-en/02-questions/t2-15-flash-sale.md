@@ -10,13 +10,15 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 
 # Design Flash Sale (Big Billion Day / Lightning Deal)
 
-**In one line:** at 12 o'clock, 1,000 iPhones at ₹49,999, 1 million people press "Buy" together. **Zero oversell**, no crash, bots out.
+**In one line:** at 12 o'clock sharp, 1,000 iPhones go on sale at ₹49,999 and a million people press "Buy" in the same second. The whole problem is surviving that one-second thundering herd with **zero oversell**, no crash, and bots kept out.
 
-**What the interviewer checks:** hot-key contention, atomic decrement, load shaping (waiting room), stock back on timeout, bots.
+**What the interviewer is really testing:** whether you realise this is a **contention** problem, not a throughput problem. You are not trying to serve a million purchases — you are trying to reject 999,000 of them cheaply and let only the 1,000 winners reach the database. So the real skills are a funnel that sheds load at every layer, an atomic decrement on a single hot key that never oversells, a waiting room that makes the load predictable and fair, returning stock when a winner doesn't pay, and keeping bots from eating the whole stock.
 
 ---
 
 ## Step 1: Clarify with the interviewer (3–5 min)
+
+The numbers here decide everything, so pin down stock, demand and the rules before you draw. Each answer below changes the design:
 
 | You ask | Typical answer | Impact on design |
 |---|---|---|
@@ -38,22 +40,24 @@ askedAt: [Flipkart, Amazon, Meesho, Myntra, Alibaba, Walmart]
 
 **Out of scope:** catalog, search, recommendations, multi-item cart, returns.
 
-**Non-functional (in priority order)**
-1. **Correctness:** zero oversell, 1 unit per user
-2. **Availability:** 99.99%; the sale path may throttle, never crash
-3. **Latency:** p99 < 2 sec (got it / waiting / sold out)
-4. **Fairness:** roughly FIFO, no advantage for bots
-5. **Scale:** the funnel in Step 3
+**Non-functional (in priority order).** The priority order is unusual here — correctness beats availability beats latency — and that ranking drives every later call:
+1. **Correctness is non-negotiable.** Zero oversell and one unit per user. Selling the 1,001st iPhone is a public embarrassment and a refund, so we would rather undersell slightly than oversell by one.
+2. **Availability under load.** 99.99% — the sale path may *throttle* (make people wait) but must never *crash*. A down page during Big Billion Day is the headline nobody wants.
+3. **Latency.** p99 < 2 sec to tell a user "you got it" / "you're waiting" / "sold out" — slow is acceptable, silence is not.
+4. **Fairness.** Roughly FIFO, with no advantage for bots, so real customers feel the sale was honest.
+5. **Scale:** the funnel in Step 3.
 
-**CAP choice:** inventory → consistency (stock Redis primary down = pause the sale, no oversell risk). Page and queue position → availability (stale is fine).
+**CAP choice:** inventory chooses **consistency** — if the stock Redis primary goes down we pause the sale rather than risk overselling. The product page and queue position choose **availability** — a slightly stale countdown or position number is fine and keeps the experience smooth.
 
 ## Step 3: Estimation (only what changes the design)
 
-- Refreshes → **~500K QPS** on the page → only a CDN can take it.
-- Buy: ~200K QPS in the first 10 sec; one Redis key does ~100K ops/sec → waiting room / rate limit first.
-- Only **1,000** reservations → winners get a **sync insert**, no queue needed.
+The point of these numbers is to show that demand shrinks by 10–100x at every layer, which is exactly why a funnel works:
 
-> **Say:** "Funnel: 500K QPS at the CDN, 200K at the gateway, a few thousand at Redis, 1,000 at the DB. Each layer cuts 10–100x."
+- **The page read is the biggest number, and it never touches us.** A million people refreshing the product page is roughly **~500K QPS**. No origin fleet scales to that in 30 seconds, so this traffic has to be served entirely from a **CDN** — the app servers never see it.
+- **The "buy" burst is what a single Redis key can't take alone.** Roughly ~200K QPS of buy clicks hit in the first 10 seconds, but one Redis key tops out near ~100K ops/sec. That gap is why we put a **waiting room / rate limit in front** — to admit buyers at a rate the stock key can actually serve.
+- **The DB barely does anything, which is why there's no queue.** Only **1,000** reservations ever succeed, so the winners get a plain **synchronous insert** into Postgres. The spike never reaches the database, so adding Kafka here would be pure latency for no benefit.
+
+> **Say:** "It's a funnel: ~500K QPS at the CDN, ~200K at the gateway, a few thousand at Redis, and only ~1,000 at the DB. Each layer cuts the load 10–100x, so the database never feels the storm."
 
 ## Step 4: Core entities
 
@@ -85,7 +89,17 @@ POST /orders {reservationId, paymentToken}
 
 ## Step 6: High-level design
 
-**Simple v1:** Postgres `UPDATE sales SET sold = sold + 1 WHERE id=? AND sold < total_stock` + reservation insert. Fine for a normal sale; the winners' DB write stays exactly this.
+Start with the one-line version and let the thundering herd knock it over. That shows the interviewer you add each layer only to shed a specific load.
+
+**v1 — the strawman.** One Postgres statement does it all: `UPDATE sales SET sold = sold + 1 WHERE id=? AND sold < total_stock`, followed by a reservation insert. This is actually correct — the `WHERE sold < total_stock` guarantees no oversell — and for a normal sale it's all you need. Keep this exact statement; it stays the winners' write. Now break it with the herd, one requirement at a time:
+
+1. **A million page refreshes crush the origin.** 500K QPS of reads can't reach the app servers. → Serve the product page and countdown from a **CDN**, so the bulk read traffic dies at the edge.
+2. **200K buy clicks on one Postgres row = a lock pile-up.** Every request fights for the same row lock, and the whole DB stalls. → Move the live stock counter into **Redis with a Lua script** — single-threaded and atomic, it does the check-and-decrement in one hop at ~100K ops/sec, far above what a DB row can.
+3. **Even Redis can't take 200K QPS on one key, and a raw rush isn't fair.** → Put a **virtual waiting room (Redis ZSET)** in front: everyone joins a FIFO queue and an admission worker releases them at a fixed, serveable rate. This both caps the load on the stock key and makes the sale fair instead of a lottery for whoever has the fastest connection.
+4. **Winners still need durable, correct records.** → The **Reservation Service** does a plain synchronous insert into **Postgres** (only ~1,000 rows, so **no Kafka**), with `CHECK` + `UNIQUE` constraints as the final backstop even if Redis misbehaves.
+5. **Unpaid reservations would leak stock forever.** → An **Expiry worker** sweeps every 30 sec, expires reservations past their 10-min TTL, and `INCR`s the stock back in Redis so queued users get another chance.
+
+That reasoning produces this architecture:
 
 ```mermaid
 flowchart LR
@@ -103,25 +117,18 @@ flowchart LR
   EX --> RI
 ```
 
-**Why each component:** (FR1 → CDN, FR2 → Waiting Room + Reservation + Redis Lua, FR3 → Order + Payment + Expiry worker, FR4 → sold-out flag at gateway/CDN)
-- **CDN:** 500K QPS must not reach the origin; app servers cannot scale 100x in 30 sec.
-- **Waiting Room (ZSET):** 200K QPS > one key's ~100K, plus FIFO. A plain rate limit is random, not fair.
-- **Redis Lua:** atomic stock check + decrement + user dedup; a DB row would hit lock contention.
-- **Postgres sync insert:** ~1,000 rows → **no Kafka**, the spike never reaches the DB.
-- **Expiry worker (every 30 sec):** expire unpaid, return stock; a DB scan of 1,000 rows is enough.
+**Walk one buyer through it:**
+1. **Page load.** The user opens the product page and countdown, served entirely from the **CDN**. This is where 500K QPS of reads is absorbed — the origin never sees it.
+2. **Waiting room.** At sale start the "buy" click goes to the **Gateway** (which runs the bot filter), then to the Waiting Room Service, which drops the user into the **Redis queue ZSET** in FIFO order and returns their position. An admission worker releases users at a fixed rate; when the user's turn comes they receive a short-lived `buyToken` authorising a reservation attempt.
+3. **Reservation.** With that token the Reservation Service runs the **Redis stock Lua script** — check-not-already-bought, check-stock, decrement, record-user — all atomically in one hop. On success it does a synchronous insert of the reservation row into **Postgres** (only ~1,000 winners ever get here, so no queue is needed).
+4. **Order + payment.** The user has 10 min to pay; the Order Service turns the reservation into an order, charges via the Payment Gateway, and writes the order to Postgres.
+5. **Expiry (background).** Every 30 sec the Expiry worker finds reservations past their TTL that were never paid, marks them `EXPIRED`, and `INCR`s the stock back into **Redis** so the next queued users can buy it.
 
-**Flow (how it moves):**
-1. **Page load:** the user gets the static product page from the **CDN** — 500K QPS never reaches the origin.
-2. **Waiting room:** a "buy" click → Gateway (bot filter) → Waiting Room Service puts the user into the **Redis queue ZSET** (FIFO). When their turn comes they get a token to reserve.
-3. **Reservation (write):** the Reservation Service runs a **Redis stock + Lua** script — atomic stock check + decrement + user dedup in one hop. On success it does a sync insert of the reservation row into **Postgres** (only ~1,000 winners, so no Kafka).
-4. **Order + payment:** the Order Service turns the reservation into an order and charges via the Payment Gateway; the order is written to Postgres.
-5. **Expiry (background):** every 30 sec the Expiry worker expires unpaid reservations in Postgres and adds the stock back into **Redis**.
-
-**What lives where:**
-- **CDN:** the static product page — absorbs the bulk read traffic here.
-- **Redis queue ZSET:** waiting-room order (FIFO), for fairness.
-- **Redis stock + Lua:** live stock counter + per-user dedup; source of truth for the atomic decrement during the sale.
-- **Postgres sales, reservations, orders:** durable record of the winners — reservations, orders, payments (ACID).
+**What lives where, and why:**
+- **CDN** — the static product page and countdown. This is the deliberate first line of defence: it turns the 500K-QPS read storm into near-zero origin load, which no app fleet could absorb.
+- **Redis queue ZSET** — the waiting-room order, scored by arrival timestamp. It exists for two reasons at once: it caps the rate of buy attempts to what the stock key can serve, and the timestamp ordering makes the sale provably FIFO-fair rather than a scramble.
+- **Redis stock + Lua** — the live stock counter plus a per-user set, and the source of truth for the decrement *during* the sale. Single-threaded Lua gives atomicity without locks, so 200K contending requests resolve correctly at ~100K ops/sec.
+- **Postgres (sales, reservations, orders)** — the durable record of the ~1,000 winners, with `CHECK(sold <= total_stock)` and `UNIQUE(sale_id, user_id)` as the correctness backstop. If Redis ever says "yes" wrongly after a failover, the DB constraint still refuses to oversell.
 
 ## Step 7: Main flow: from buy click to order
 
@@ -148,6 +155,14 @@ sequenceDiagram
 
 ## Step 8: Data model & DB choice
 
+The access patterns split cleanly into "hot during the sale" and "durable truth", and each gets the store that fits:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Live stock + per-user dedup | 200K atomic check-and-decrement/sec during the sale | **Redis + Lua** | single-threaded atomicity at ~100K ops/sec; a DB row would lock-contend |
+| Waiting-room order | FIFO by arrival, millions of short-lived entries | **Redis ZSET** | sorted-by-score reads, in-memory, auto-expiring |
+| Reservations / orders / sale | ~1,000 durable rows, must be correct + queryable | **Postgres** | ACID + `CHECK`/`UNIQUE` constraints as the oversell backstop |
+
 ```sql
 sales(id PK, product_id, start_at, end_at, total_stock, sold INT,
       CHECK (sold <= total_stock))
@@ -156,14 +171,13 @@ reservations(id PK, sale_id, user_id, status, expires_at,
 orders(id PK, reservation_id UNIQUE, payment_id UNIQUE, status)
 ```
 
-- **Redis** = fast gatekeeper, **Postgres** = final truth. Reservation insert + `sold = sold + 1` in one transaction; on failure Redis `INCR` returns the unit.
-- `CHECK` + `UNIQUE` → no oversell / double purchase even if Redis misbehaves.
+**Why two stores instead of one?** Because the sale has two phases with opposite needs. *During* the one-second storm, correctness is a concurrency problem — 200K requests racing on one counter — and Redis Lua solves that with lock-free atomicity at a rate Postgres simply can't match on a single row. *After* a winner is picked, correctness becomes a durability and integrity problem, and that is Postgres's job: the reservation insert and `sold = sold + 1` go in one transaction, and if that fails we `INCR` the unit back in Redis. Crucially, Redis is the fast gatekeeper but **not** the final word — the `CHECK(sold <= total_stock)` and `UNIQUE(sale_id, user_id)` constraints mean that even if Redis loses writes on a failover and lets one request too many through, the database still refuses to oversell or double-sell.
 
 ## Step 9: Deep dives (where the interviewer will push)
 
 ### 9.1 How do you decrement inventory atomically?
-**NFR:** zero oversell, even at 200K buy QPS.
-A DB row update at 200K QPS = lock contention. So a Redis **Lua script** (single-threaded, atomic):
+**Requirement it serves:** zero oversell, even at 200K buy QPS.
+The core race is obvious: two requests both read "1 left", both think they won, both decrement. On a DB row you'd serialise them with a lock, but at 200K QPS that lock queue is a pile-up that stalls the whole database. Redis sidesteps it because it runs commands single-threaded, and a **Lua script** executes as one indivisible unit — so the check, the decrement and the per-user dedup all happen with nothing interleaved in between:
 ```lua
 if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then return -2 end  -- already bought
 local s = tonumber(redis.call('GET', KEYS[1]))
@@ -171,31 +185,23 @@ if s <= 0 then return -1 end                                           -- sold o
 redis.call('DECR', KEYS[1]); redis.call('SADD', KEYS[2], ARGV[1])
 return s - 1
 ```
-- Plain `DECR` also works (negative → `INCR` back), but Lua adds dedup in the same step.
-- Stock 0 → `soldout:{saleId}` flag; gateway/CDN shows "Sold out" at once, no Redis hit.
-- Hot key → **split stock**: 10 keys × 100, pick by user hash; if one runs out, try another.
-- **Trade-off:** failover can lose the last writes → DB constraint is the safety net, accept a little undersell.
+A plain `DECR` would also work (go negative, then `INCR` back), but folding the dedup into the same script closes the "two tabs, one user" gap in one atomic step. The moment stock hits 0 we set a `soldout:{saleId}` flag that the gateway and CDN read, so the remaining hundreds of thousands of requests get "Sold out" at the edge and never even touch Redis. And if a single stock key itself becomes the bottleneck, we **split the stock** — say 10 keys of 100 each — and route each user to one by hash, falling through to another key if theirs is empty.
+*Trade-off:* a Redis failover can lose the last few decrements, so Redis is not trusted as the final count. The DB `CHECK` constraint is the safety net, and we accept a tiny undersell (a few unsold units) rather than ever risk an oversell.
 
 ### 9.2 Virtual waiting room and queue admission
-**NFR:** fairness + fixed load, no crash.
-- `/enter` → token, `ZADD queue:{saleId} <timestamp> <userId>`.
-- An admission worker gives N users (~2,000) per second a signed `buyToken` (valid 2 min).
-- Client polls/SSE; stock 0 → everyone gets "Sold out".
-- **Trade-off:** a short wait + extra service vs predictable load + fairness.
+**Requirement it serves:** fairness and a fixed, serveable load — no crash, no bot advantage.
+Without a waiting room, 200K people hit the reservation path at once and the fastest connections (often bots) win; it's neither stable nor fair. So `/enter` adds the user to a sorted queue, `ZADD queue:{saleId} <timestamp> <userId>`, where the arrival timestamp is the score — that makes the ordering explicitly FIFO. An admission worker then releases users at a controlled rate, roughly N (~2,000) per second, handing each a **signed `buyToken`** valid for ~2 min; only a holder of that token can attempt a reservation, so the load on the stock key is capped at a rate it can actually serve. The client polls or uses SSE to learn its position, and once stock reaches 0 everyone still queued is immediately shown "Sold out".
+*Trade-off:* users wait a little and we run an extra service — but in exchange the load is predictable and the sale is fair.
 
 ### 9.3 Payment timeout and stock release
-**NFR:** a paid unit is never sold twice + less undersell.
-- 10 min TTL. Worker every 30 sec: `status=RESERVED AND expires_at < now()` → `EXPIRED`, Redis `INCR stock`, remove user from the set. Units go to queued users.
-- Race: `UPDATE reservations SET status='PAID' WHERE id=? AND status='RESERVED'`; first one wins. If expiry won → late payment gets an **auto refund**.
-- **Trade-off:** shorter TTL = less undersell, but slow payers fail.
+**Requirement it serves:** a unit is never sold twice, and unpaid units come back instead of leaking.
+A reservation holds a unit for 10 min via a TTL. An expiry worker runs every 30 sec and, for every reservation where `status=RESERVED AND expires_at < now()`, flips it to `EXPIRED`, `INCR`s the stock back in Redis, and removes the user from the dedup set — so those units flow to people still in the queue. The subtle case is the race between the worker expiring a reservation and the user paying at the last second. We resolve it with a conditional update, `UPDATE reservations SET status='PAID' WHERE id=? AND status='RESERVED'`: whichever runs first wins atomically. If expiry already won, the late payment finds 0 rows updated and gets an **automatic refund** rather than a phantom order.
+*Trade-off:* a shorter TTL returns stock faster (less undersell) but fails more slow payers; a longer TTL is kinder to payers but leaves units locked up longer.
 
 ### 9.4 Bot protection
-**NFR:** real users get the product.
-- Login + verified phone; block new accounts or give them low priority.
-- Per-user/IP/device rate limits at the gateway, device fingerprint, CAPTCHA on `/enter`.
-- `buyToken` signed + user-bound → no sharing/replay.
-- Many accounts on one address/card → post-sale fraud check, cancel.
-- **Trade-off:** every check adds friction and stops some genuine users.
+**Requirement it serves:** real users, not scripts, get the product.
+Bots are the one thing that can make a technically-perfect sale feel rigged, so defence is layered rather than a single check. We require login and a verified phone, and either block brand-new accounts or give them low queue priority, since bots mint fresh accounts in bulk. At the gateway we apply per-user, per-IP and per-device rate limits plus device fingerprinting, and put a CAPTCHA on `/enter` so a human has to clear the first gate. The `buyToken` is signed and bound to the user, so it can't be shared or replayed by a swarm. Finally, patterns that only show up in aggregate — many accounts on one address or card — are caught by a post-sale fraud check that cancels the fraudulent orders.
+*Trade-off:* every check adds friction and will turn away a few genuine users, so each layer is a balance between stopping bots and not punishing real buyers.
 
 ## Step 10: Decision table (what we chose, why, and what we did not)
 

@@ -10,13 +10,15 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 
 # Design a Distributed Key-Value Store / Distributed Cache
 
-**Ek line me:** `put(key, value)` / `get(key)` hazaaron machines pe: data **kabhi lose na ho**, machine gire to bhi chale, latency single-digit ms (DynamoDB / Cassandra / Redis Cluster jaisa).
+**Ek line me:** `put(key, value)` / `get(key)` hazaaron machines pe faila (DynamoDB / Cassandra / Redis Cluster), jahan **data kabhi lose na ho, machine gire to bhi system serve karta rahe, aur reads/writes single-digit-ms rahein**. Poora interview teen tension me tike forces pe hai: **data even faelao, failures jhelne ke liye kaafi copies rakho, aur decide karo ki availability ke liye kitni consistency chhodoge.**
 
-**Is question me interviewer kya check karta hai:** partitioning (consistent hashing), replication + quorum maths, CAP trade-off, node fail/join pe self-healing.
+**Interviewer asal me kya dekhta hai:** kya tum consistent hashing se partitioning pe soch sakte ho, replication + quorum maths (R + W > N) kar sakte ho, ek CAP trade-off bol aur defend kar sakte ho, aur cluster ko self-heal bana sakte ho — kyunki is scale pe roz koi na koi node kahin gir raha hai aur uske liye koi insaan page nahi ho raha.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
+
+Ek "KV store" ek durable Dynamo-style database ho sakta hai ya ek Redis-style cache, aur dono bahut alag ho jaate hain, isliye pehle ye pin karo. Neeche har jawab architecture badalta hai, isliye draw karne se pehle poochho:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -38,22 +40,24 @@ askedAt: [Amazon, Google, Microsoft, Uber, LinkedIn]
 
 **Out of scope:** range scans, transactions, secondary indexes, multi-key ops.
 
-**Non-functional (priority order)**
-1. **Availability:** 99.99% reads/writes, node/rack/AZ down ho tab bhi
-2. **Durability:** acked write lose na ho (N=3, alag AZs)
-3. **Latency:** p99 < 10ms (same DC)
-4. **Scale:** 100TB, 1M QPS, read:write 4:1. Naye nodes → auto rebalance
-5. **Self-healing:** failure daily hai, koi manual fix nahi
+**Non-functional — priority order me.** Ye order hi CAP stance ko concrete banata hai, isliye soch-samajh ke bolo:
+1. **Availability pehle.** 99.99% reads aur writes, node/rack/AZ down ho tab bhi. Dynamo-style store ka poora point hai kisi bhi live replica pe write lena — yahi humein AP rank karta hai aur leaderless design chalata hai.
+2. **Durability.** Acked write kabhi lose na ho. Ye hum N=3 copies alag AZs me rakh ke paate hain, to ek fire/outage last copy nahi le jaata.
+3. **Latency.** p99 < 10ms in-DC. Isiliye storage ek LSM tree hai (sequential writes) memory cache + bloom filters ke saath, B-tree nahi jise random writes hammer karein.
+4. **Scale + auto-rebalance.** 100TB, 1M QPS, read:write 4:1, aur nodes add karne pe automatic rebalance — bilkul isiliye consistent hashing, `hash mod N` nahi.
+5. **Self-healing.** Failure roz hoti hai, isliye detection, hinted handoff, aur repair built-in hone chahiye, koi insaan script chalaata nahi.
 
-**CAP choice:** default **AP** (Dynamo): partition me dono taraf writes, baad me converge. Consistency → QUORUM/ALL (W=ALL/R=ALL → CP ki taraf), latency/availability ki keemat pe.
+**CAP choice:** **default AP** (Dynamo): partition me hum dono taraf writes lete hain aur baad me converge karte hain, always-on writes ke liye consistency trade karke. Zyada chahiye to client QUORUM ya ALL tak dial kar le (W=ALL / R=ALL CP ki taraf jhukta hai), latency aur availability ki keemat pe. Point ye hai ki trade-off *per request tunable* hai, fixed nahi.
 
-## Step 3: Estimation (sirf jo design badle)
+## Step 3: Estimation — sirf woh numbers jo design badlein
 
-- 100TB × RF 3 → **300TB raw**. ~2TB SSD/node → **~150 nodes**.
-- 1M QPS = 800K reads + 200K writes. QUORUM: read → 2 replicas, write → 3 → ~2.2M replica ops/sec / 150 ≈ **~15K ops/sec/node**. SSD + memory cache se easy.
-- 150 nodes → roz koi node fail. **Failure normal case hai**, exception nahi.
+Estimation apne aap me matlab nahi rakhta. Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
 
-> **Bolo:** "Failure daily hai, isliye detection, hinted handoff aur repair built-in, koi manual step nahi."
+- **Data size node count set karti hai, jo failure rate set karti hai.** 100TB at RF 3 = **300TB raw**; ~2TB SSD per node pe wo **~150 nodes**. Ye number capacity se zyada iske liye maayne rakhta hai ki aage kya imply karta hai.
+- **Per-node load modest hai — mushkil cheez throughput nahi.** 1M QPS = 800K reads + 200K writes. QUORUM me read 2 replicas aur write saare 3 chhuta hai, to ~2.2M replica ops/sec 150 nodes pe ≈ **~15K ops/sec/node** — SSD + memory cache ke liye aaraam se. To design pressure raw throughput *nahi* hai; failures aur consistency hai.
+- **150 nodes pe failure normal case hai, exception nahi.** Itni machines pe roz lagbhag kuch na kuch down hai. Yahi ek fact hai jiski wajah se detection (gossip), temporary-failure handling (hinted handoff), aur drift repair (read repair + Merkle anti-entropy) design ke first-class hisse hain, baad ki soch nahi — koi human loop me nahi hai.
+
+> **Bolo:** "Per-node throughput easy hai; asli design problem ye hai ki 150 nodes pe failure daily hai, isliye detection, hinted handoff aur repair bina manual step ke built-in hone chahiye."
 
 ## Step 4: Core entities
 
@@ -84,11 +88,16 @@ DELETE /kv/{key}                                                 → tombstone w
 
 ## Step 6: High-level design
 
-**Simple v1:** ek node, memory hash map + disk WAL. FRs pure. Kahan tootega:
-- **100TB** ek machine me nahi → consistent hashing partitioning
-- Node gira → data + availability gayi → N=3 replicas alag AZs
-- **150 nodes** ki membership ek master se bottleneck → gossip
-- Replicas drift → hinted handoff + Merkle repair
+Live design ka sabse saaf tareeka: sabse simple cheez banao, phir har requirement se use todo.
+
+**v1 — strawman.** Ek node, memory me hash map aur disk pe WAL. Chhote data ke liye ye `put`/`get`/`delete` sahi aur durable deta hai — theek shuruaat. Ab ise ek-ek requirement se todo:
+
+1. **100TB ek machine me nahi aata.** → Keyspace ko **consistent hashing** se partition karo taaki har node ek slice own kare, aur node add karne pe sirf ~1/N data move ho (`hash mod N` ke near-total reshuffle ke bajaye).
+2. **Node gira to uska data + availability gayab.** → Har key ko **N=3 nodes pe alag racks/AZs me** replicate karo, taaki ek machine (ya ek rack) gayab ho tab bhi key serve ho.
+3. **150 nodes ki membership ek master se coordinate karna bottleneck aur SPOF hai.** → Nodes **gossip** se peer-to-peer ek dusre ki health seekhein; koi bhi node request coordinate kar le, to koi special master nahi.
+4. **Failures me replicas drift karte hain.** → Chhote outages ke liye **hinted handoff** aur lambe ke liye **Merkle-tree anti-entropy + read repair** jodo, taaki copies automatic reconverge ho.
+
+Isi reasoning se ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -104,26 +113,21 @@ flowchart LR
   N1 -. "Merkle tree sync" .-> N3
 ```
 
-**Har component kyun:**
-- **Client SDK / Coordinator:** key hash → owner nodes. Koi bhi node coordinator → 99.99%. Router tier nahi: extra hop + fleet.
-- **Consistent hashing ring + vnodes:** 100TB → 150 nodes, ~256 tokens/node. **hash mod N** → node add pe almost saara data move; yahan sirf ~1/N.
-- **LSM tree:** 200K writes/sec × 3 → sequential appends. Reads: bloom filter + row cache.
-- **Gossip:** 150 nodes ki membership/health bina master (ZooKeeper → bottleneck/SPOF).
-- **Merkle tree sync:** bina full scan replicas theek (self-healing).
+Requirements se map: FR1 (put/get/delete) → coordinator + ring + LSM; FR2 (TTL) → TTL value ke saath store, read pe check aur compaction me purge; FR3 (per-request consistency) → coordinator quorum logic.
 
-**FR → component:** FR1 → coordinator + ring + LSM, FR2 → TTL value ke saath (read pe check, compaction me purge), FR3 → coordinator quorum logic.
+**Ek request ko diagram me chalao:**
+1. **Route.** Client SDK key hash karke ring se N=3 owner nodes nikalta hai aur kisi ek ko request bhejta hai, jo us request ka **coordinator** banta hai. Koi bhi node coordinate kar sakta hai — yahi availability 99.99% pe rakhta hai, bina router tier ke.
+2. **Write path.** Coordinator write ko saare 3 replicas pe fan karta hai; har ek pehle **WAL** append karta hai (durability) phir memtable update, aur **W replicas** ke ack milte hi coordinator success deta hai. Replica down ho to write phir bhi success, uske liye ek **hinted handoff** park, jo wapas aane pe deliver.
+3. **Read path.** Coordinator **R replicas** se maangta hai, vector clock / timestamp se latest version chunta hai, deta hai, aur jo stale replica dikhe use **read-repair** karta hai. R + W > N se read aur write sets overlap karte hain, to QUORUM read latest write dekhta hai.
+4. **Membership (background).** Nodes heartbeats gossip karke ek dusre ki health aur ring seekhte hain — koi master jo bottleneck ya lose ho.
+5. **Anti-entropy (background).** Replicas lambe drift ko **Merkle-tree sync** se reconcile karte hain (sirf alag ranges compare), aur TTL-expired keys compaction me purge hoti hain.
 
-**Flow (kaise behta hai):**
-1. **Route:** Client SDK key hash karke ring se N=3 owner nodes nikalta hai aur kisi ek ko coordinator bana ke request bhejta hai.
-2. **Write path:** coordinator saare 3 replicas ko likhta hai; har node pehle **WAL** append karta hai phir memtable update; **W replicas** ke ack milte hi success. Replica down ho → **hinted handoff** (jab wapas aaye tab deliver).
-3. **Read path:** coordinator **R replicas** se maangta hai, latest version (vector clock / timestamp) chunta hai, stale replica ko **read repair** karta hai. R+W > N → strong-ish.
-4. **Membership (background):** nodes **gossip** se ek dusre ki health/membership seekhte hain — koi master nahi.
-5. **Anti-entropy (background):** replicas **Merkle tree sync** se drift theek karte hain bina full scan ke. TTL-expired keys compaction me purge.
-
-**Kya kahan rehta hai:**
-- **Memtable + WAL + SSTables (per node):** actual key-values (LSM). WAL durability, memtable recent writes, SSTables compacted data — value ke saath TTL.
-- **Consistent hashing ring:** key → owner nodes ka mapping (SDK + har node ko pata).
-- **Gossip state:** har node ka membership + health view.
+**Kya kahan rehta hai, aur kyun:**
+- **Client SDK / coordinator** — key ko owner nodes pe hash karta hai aur quorum chalaata hai. Koi bhi node coordinator (dedicated router tier nahi) ek hop aur ek fleet hata deta hai, aur matlab koi ek box availability gate nahi karta.
+- **Consistent hashing ring + vnodes** — keys ko ~150 nodes pe map karta hai, har ek ~256 tokens ke saath. Plain `hash mod N` node join pe lagbhag sab reshuffle karta; ring sirf ~1/N move karta hai, aur vnodes gire node ka load *saare* survivors me faelate hain, ek padosi pe dump nahi.
+- **LSM tree per node (WAL + memtable + SSTables)** — 600K replica writes/sec ko sequential appends me badalta hai jise wo sach me sustain kare; reads bloom filters ("pakka yahan nahi → disk skip") aur row cache se fast. B-tree is write rate pe random writes + page splits se tadapta.
+- **Gossip** — 150+ nodes ki decentralized membership/health. ZooKeeper heartbeat path is node count pe bottleneck aur SPOF ban jaata.
+- **Merkle-tree anti-entropy** — do replicas ko bina terabytes bheje exactly ye dhoondhne deta hai ki kaunse key ranges alag hain, to self-healing itna sasta ki routinely chale.
 
 ## Step 7: Main flow: quorum write aur read
 
@@ -154,6 +158,8 @@ N=3, W=2, R=2 → **R + W > N** (2+2 > 3) → read/write sets me kam se kam ek c
 
 ## Step 8: Data model & DB choice
 
+Yahan hum *khud* database hain, to sawaal asal me on-node storage engine ka hai. Access pattern ek write-heavy mix hai (600K replica writes/sec) point reads/writes by key ka, koi range scans nahi — jo seedha B-tree ke bajaye LSM tree ki taraf ishaara karta hai.
+
 Har node pe LSM-tree storage:
 ```
 WAL (append-only log on disk)   → crash recovery
@@ -162,7 +168,9 @@ SSTables (immutable, on disk)   → flush hone ke baad, bloom filter + index ke 
 Compaction                      → purane SSTables merge, tombstones hatao
 ```
 
-Read path: memtable → bloom filter ("pakka nahi hai" → disk read skip) → SSTable.
+Write pehle WAL par (to crash lose na kare) phir in-memory memtable par lagti hai, to write path ek sequential append hai — koi in-place page update nahi. Memtable bhar jaaye to wo ek immutable SSTable me flush ho jaati hai. Read memtable check karta hai, phir har SSTable ke **bloom filter** se un SSTables ko skip karta hai jinme key pakka nahi, aur tabhi disk chhuta hai.
+
+**LSM kyun aur B-tree kyun nahi, aur ready-made DB kyun nahi?** B-tree har `put` pe in-place random write aur page splits ka risk leta hai; 600K writes/sec pe random I/O aur write amplification haavi ho jaayenge, aur jo ek cheez B-tree achhi karta hai — ordered range scans — wo yahan chahiye hi nahi kyunki API pure point access hai. LSM thodi read amplification (per lookup kai SSTables, bloom filters se kam) aur background compaction I/O ke badle write throughput deta hai jo scale karta hai. Off-the-shelf DB use karne ki baat: poora exercise storage engine ke *aas-paas* ka partitioning + quorum + self-healing layer hai, isliye engine per-node LSM (RocksDB-jaisa) rehta hai aur distributed behavior hi hum banate hain.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

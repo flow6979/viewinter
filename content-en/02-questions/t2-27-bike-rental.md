@@ -53,12 +53,14 @@ askedAt: [Uber, Ola, Amazon, Flipkart, Rapido, Yulu]
 
 ## Step 3: Estimation (only what changes the design)
 
-- 100K vehicles: ~30% in a ride (every 10 sec) + 70% idle (every 60 sec) → 3K + 1.2K ≈ **~4K writes/sec**; worst case all every 10 sec → **10K/sec**. 25x less than Uber (250K/sec): one Redis cluster is enough, but do not update a Postgres row on every ping.
-- History: 10K/sec × 86,400 ≈ **~860M points/day** × ~60 bytes ≈ **50 GB/day** → time-series store, TTL 90 days.
-- 1M rides/day ≈ **12/sec avg**, peak (office hours) ~150/sec → small ride DB load, SQL is fine.
-- **100K persistent MQTT connections** → a few brokers (~50–100K conns each); HTTP polling would kill both battery and data bill.
+The interesting twist here is that the user-facing numbers are tiny; the real load is the fleet talking to the cloud. Each number below is there to settle one design question.
 
-> **Say:** "Booking QPS is small; the real work is on the IoT side: 100K always-on connections and 10K pings/sec. So MQTT broker + Kafka + time-series store, and rides in Postgres."
+- **The telemetry write rate is what rules out a database per ping.** Of 100K vehicles, roughly 30% are in a ride (pinging every 10 sec) and 70% are idle (every 60 sec): that's 3K + 1.2K ≈ **~4K writes/sec**, and the worst case where everything pings every 10 sec is **~10K/sec**. That's about 25x less than Uber's ~250K/sec, so a single Redis cluster can hold the live locations — but 10K/sec of writes is still far too much to update a Postgres row on every ping, which is exactly why the last-known location lives in Redis, not the SQL source of truth.
+- **The history volume is what forces a time-series store.** 10K/sec × 86,400 sec ≈ **~860M points/day**, and at ~60 bytes each that's **~50 GB/day**. You can't keep piling that into Postgres; it's append-only, time-ordered, queried by range — a time-series store with a 90-day TTL, not a relational table.
+- **The booking load is small enough that Postgres is the easy, correct choice.** 1M rides/day is only **~12/sec on average**, peaking around **~150/sec** in office hours. That's trivial load, so the reservations/rides tables can live in plain Postgres and we get ACID and conditional updates for free — which is precisely what the no-double-booking requirement needs.
+- **The connection count is what forces MQTT over HTTP.** 100K vehicles need **100K persistent connections** so the cloud can push an unlock the instant it's needed; that's a handful of brokers at ~50–100K connections each. HTTP polling would make unlock latency equal to the poll interval and drain both battery and the device's data plan — a non-starter on a 2G scooter.
+
+> **Say:** "The booking QPS is tiny — the real work is on the IoT side: 100K always-on connections and ~10K pings/sec. That split is why I use an MQTT broker plus Kafka plus a time-series store for the fleet, but keep rides in plain Postgres where correctness matters and load is low."
 
 ## Step 4: Core entities
 
@@ -101,7 +103,17 @@ MQTT  vehicle/{id}/cmd        (cloud → device)   {cmdId, action: UNLOCK | LOCK
 
 ## Step 6: High-level design
 
-**v1:** one Ride Service + Postgres, vehicles send location over HTTP (fine up to 1K vehicles). Then: 100K always-on devices → MQTT, 10K pings/sec + many consumers → Kafka, fast search → Redis GEO, reserve/unlock race → conditional update.
+Build the naive version first and let each requirement knock a piece loose — that way every box on the diagram arrives with a reason.
+
+**v1 — the strawman.** One **Ride Service** backed by **Postgres**, and vehicles POST their location over plain HTTP every few seconds. Up to ~1K vehicles this is completely fine, and saying so keeps you from over-engineering. Now break it, one requirement at a time:
+
+1. **100K always-on devices break HTTP.** Unlock has to reach the lock in under 3 seconds, which means the cloud must *push* to the device the instant the user scans — HTTP can't push, and 100K devices polling would wreck battery and latency. → Give every vehicle a persistent **MQTT** connection to a broker, so commands flow cloud → device immediately and pings flow device → cloud with a tiny header.
+2. **10K pings/sec with many readers breaks direct DB writes.** The same location stream is needed by search, by history, and by ops — and writing 10K/sec straight into a database couples all of them and hammers it. → Fan the telemetry out through **Kafka**: one stream, many independent consumers, plus replay for dispute investigations.
+3. **Map search can't scan Postgres.** "Show me available vehicles within 500m" on every app open would be a brutal geo-query against the source of truth. → Have a **Location Consumer** keep only the latest point of each *available* vehicle in **Redis GEO**, where `GEOSEARCH` answers in under 50ms.
+4. **Two users must never get the same vehicle.** A plain read-then-write race lets two scans both succeed. → Keep reservations, rides, and vehicle status in **Postgres** and drive every state change through a **conditional update** (`WHERE status = <expected>`), so exactly one writer wins the race — ACID is the whole point of keeping this in SQL.
+5. **The lock is on a flaky network.** An unlock isn't a function call; it can be lost or acked twice. → Put a **Command Service** between the ride logic and MQTT that tags each command with a `cmdId`, waits for the device ack, and retries on timeout, while the device dedupes by `cmdId`.
+
+That produces this architecture (alternatives are justified in Step 10):
 
 ```mermaid
 flowchart LR
@@ -122,29 +134,21 @@ flowchart LR
   K --> OPS["Ops Dashboard + heatmaps"]
 ```
 
-**FR mapping:** FR1 → Search + Redis GEO, FR2/FR3 → Ride Service + Postgres + Command Service + MQTT, FR4 → Geofence + Payment, FR5 → Kafka → Ops.
+**FR mapping:** FR1 (see nearby vehicles) → Search + Redis GEO; FR2/FR3 (reserve, unlock, ride, end) → Ride Service + Postgres + Command Service + MQTT; FR4 (fare + wallet) → Geofence + Payment; FR5 (ops) → Kafka → Ops.
 
-**Why each component** (alternatives in Step 10):
-- **MQTT Broker:** 100K persistent devices, small header, QoS 1 (at-least-once), cloud → device push.
-- **Command Service:** unlock/lock with `cmdId`, ack wait, timeout, retry.
-- **Kafka:** one telemetry stream, 3+ consumers (location cache, TSDB, ops/alerts) + replay.
-- **Redis GEO:** only the latest point of available vehicles; `GEOSEARCH` < 50 ms.
-- **Postgres:** reservations, rides, vehicle status: ACID + conditional transitions. **TSDB:** route replay, disputes, battery analytics.
-- **Geofence Service:** zone polygons (H3 pre-indexed), end-ride check. **Payment / Wallet:** pre-check at unlock, idempotent debit at end.
-
-**Flow (how it moves):**
+**Walk one request through it:**
 1. **Search (read):** User app → Gateway → **Vehicle / Search Service** → `GEOSEARCH` on **Redis GEO** (< 50 ms) → nearby available vehicles.
 2. **Unlock (write):** Gateway → **Ride Service** → conditional update on **Postgres** (reserve: available → reserved, race-safe) + a **Payment/Wallet** pre-check. Then the **Command Service** sends an unlock with a `cmdId` via the **MQTT Broker** to the **Vehicle IoT lock**, waits for ack, retries on timeout.
 3. **Ride telemetry (async):** the vehicle sends pings over **MQTT** (QoS 1) → **Kafka telemetry** (one stream, many consumers): the **Location Consumer** writes the latest point to **Redis GEO**, the full track goes to the **Time-series DB**, and the **Ops Dashboard** builds heatmaps.
 4. **End ride (write):** Ride Service checks the **Geofence Service** (inside an H3 zone or not) → closes the ride + status transition in Postgres → idempotent debit via **Payment/Wallet** → Command Service sends the lock command.
 
-**What lives where:**
-- **Postgres:** reservations, rides, vehicle status — ACID + conditional transitions (source of truth).
-- **Redis GEO:** only the latest point of available vehicles, for fast search.
-- **MQTT Broker:** 100K persistent device connections, cloud ↔ device commands/pings.
-- **Kafka (telemetry):** one telemetry stream, 3+ consumers + replay.
-- **Time-series DB:** full route history — replay, disputes, battery analytics.
-- **Geofence Service:** zone polygons (H3 pre-indexed); **Payment / Wallet:** wallet balance + debits.
+**What lives where, and why:**
+- **Postgres** — reservations, rides, and vehicle status: the source of truth. These need ACID and conditional transitions because the no-double-booking guarantee *is* a correctness problem, and the load (~12–150 rides/sec) is small enough that SQL is the simple right answer.
+- **Redis GEO** — only the latest point of each available vehicle. Search runs on every app open and must be sub-50ms, and the data is disposable (the next ping overwrites it), so an in-memory geo-index is ideal and Postgres is kept off the read-hot path.
+- **MQTT Broker** — the 100K persistent device connections. It's the only piece that can push a command to a device the moment it's needed, with a header small enough for a 2G scooter.
+- **Kafka (telemetry)** — the one telemetry stream feeding three-plus independent consumers (location cache, TSDB, ops) and giving replay. Fanning out here keeps the writers decoupled and lets each consumer scale on its own.
+- **Time-series DB** — the full route history for replay, disputes, and battery analytics: ~860M append-only, time-ordered points a day that would crush a relational table.
+- **Geofence Service** — zone polygons pre-indexed into H3 cells for an O(1) end-ride check; **Payment / Wallet** — the balance pre-check at unlock and the idempotent debit at end, kept separate so a bank hiccup never blocks an unlock in progress.
 
 ## Step 7: Main flow: scan-to-unlock and end ride
 
@@ -180,6 +184,15 @@ No ack in 8 sec → 2 retries with the same `cmdId`; still nothing → ride `UNL
 
 ## Step 8: Data model & DB choice
 
+List the access patterns first and each store justifies itself:
+
+| Data | Access pattern | Store | Why this store |
+|---|---|---|---|
+| Reservations, rides, vehicle status | low write rate, must be race-safe and transactional, read by id | **Postgres** | ACID + conditional `WHERE status=` updates are the no-double-booking guarantee |
+| Last-known location of available vehicles | overwritten every ping, read by radius on every app open, sub-50ms | **Redis GEO** | in-memory geo-index; disposable data, so durability doesn't matter |
+| Full telemetry history | ~860M append-only points/day, read by vehicle + time range | **Time-series DB** | append-optimised, compressed, time-range queries, built-in retention |
+| Zone polygons | read on every end-ride, rarely written | **Postgres + H3 pre-index** | polygons in SQL, flattened to H3 cells for O(1) lookup |
+
 ```sql
 vehicles(id PK, city, type, status, battery_pct, iot_device_id, version, updated_at)
 reservations(id PK, user_id, vehicle_id, status, expires_at, idempotency_key UNIQUE)
@@ -195,8 +208,9 @@ Redis hash:   vehicle:v42 → {status, battery, lastSeen, lockState}
 TSDB:         telemetry(vehicle_id, ts, lat, lng, battery, speed, lockState)
 ```
 
-- **Postgres:** reservations + rides + vehicle status in one transaction; shard by city later. **Redis** is only for search; Postgres is the source of truth for status.
-- **TSDB (TimescaleDB/InfluxDB):** append-only telemetry, time range queries, retention policy.
+Two schema details earn their place. The partial unique index `one_active_ride` is a database-level backstop for the no-double-booking rule: even if two conditional updates somehow raced, the index makes a second active ride for the same vehicle impossible. And `idempotency_key UNIQUE` on reservations and rides turns a retried API call into a no-op instead of a duplicate booking or double charge.
+
+**Why not just one Postgres for everything?** Because the three workloads pull in opposite directions. The telemetry firehose is ~860M writes a day — that would force sharding and fight write amplification in Postgres within weeks, and you never need joins or ad-hoc queries on it, so a TSDB with built-in retention is the right home. The map search needs a geo radius answered in milliseconds on data that's overwritten constantly and can be lost safely — that's Redis, not a durable relational index churning WAL on every ping. Postgres stays for the small, correctness-critical core — reservations, rides, status — where ACID and conditional updates are exactly what you want and the load is trivial. **Redis and the TSDB are derived, replaceable caches; Postgres is the one source of truth for anything that affects money or availability.**
 
 ## Step 9: Deep dives (the interviewer will push here)
 

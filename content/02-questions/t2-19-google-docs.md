@@ -10,13 +10,15 @@ askedAt: [Google, Microsoft, Atlassian, Notion, Zoho]
 
 # Design Google Docs (Collaborative Editing)
 
-**Ek line me:** kai log ek doc ek saath edit karein, changes ~100ms me sabko dikhein, aur end me **sabke paas exactly same document** ho.
+**Ek line me:** kai log ek document ek saath edit karein, har keystroke ~100ms me sabko pahunche, aur concurrent edits kisi bhi order me aayein, **end me sabke paas bilkul same document** ho. Poora interview do waadon pe tika hai: **edits ek state pe converge karein, aur acknowledged edit kabhi lose na ho.**
 
-**Is question me interviewer kya check karta hai:** concurrent edit conflicts (OT vs CRDT), WebSocket routing, document history/storage.
+**Interviewer asal me kya dekhta hai:** kya tum concurrent-edit conflict resolution (OT vs CRDT) pe soch sakte ho, ek doc ke saare editors ko ek jagah route kar sakte ho taaki ordering simple ho, aur saalon ki edit history sasti store kar sakte ho — phir hard failure, ek server crash, bina doc diverge kiye sambhal sakte ho.
 
 ---
 
 ## Step 1: Interviewer se ye confirm karo (3–5 min)
+
+"Google Docs" bahut bada hai — Sheets, Slides, comments, offline, aur bhi — isliye pehle kuch min me ise core tak chhota karo: real-time concurrent text editing. Neeche har jawab architecture badalta hai, isliye draw karne se pehle poochho:
 
 | Tum poochho | Typical jawab | Design pe asar |
 |---|---|---|
@@ -38,22 +40,24 @@ askedAt: [Google, Microsoft, Atlassian, Notion, Zoho]
 
 **Out of scope:** comments, suggestions mode, PDF export, Sheets/Slides.
 
-**Non-functional (priority order)**
-1. **Convergence:** sab clients end me exactly same doc dekhein
-2. **Durability:** acknowledged edit kabhi lose na ho (0 acked-op loss)
-3. **Latency:** p99 edit propagation < 200ms (same region), doc open p99 < 1s
-4. **Availability:** 99.9% doc open. Owner server down → failover < 5s
-5. **Scale:** 100M DAU, ~10M concurrent WebSockets, ek doc pe ≤ 100 editors + 1000 viewers
+**Non-functional — priority order me.** Ye order har aage ke choice ko justify karta hai, isliye soch-samajh ke bolo:
+1. **Convergence sabse upar.** Sab clients byte-for-byte same honi chahiye. Ek collaborative editor jahan do log alag text dekhein wo bas tootha hua hai — isiliye conflict resolution (OT/CRDT) design ka dil hai, latency nahi.
+2. **Durability.** Jaise hi edit acknowledge hui, wo kabhi lose nahi (0 acked-op loss). Ye hum op ko ack *se pehle* log me likh ke paate hain — to crash bhi acked keystroke nigal nahi sakta.
+3. **Latency.** p99 edit propagation < 200ms in-region, doc open p99 < 1s. ~200ms se neeche saath type karna live lagta hai; isiliye WebSockets, polling nahi.
+4. **Availability.** 99.9% doc open, aur owning server mare to failover < 5s me. Hum isko jaan-boojh ke convergence ke *neeche* rakhte hain: failover me doc diverge hone dene se achha edits kuch second rok dein.
+5. **Scale.** 100M DAU, ~10M concurrent WebSockets, par ek doc pe sirf ≤ 100 editors + 1000 viewers — ek fact jo poori sharding strategy banata hai.
 
-**CAP choice:** doc edits → **consistency** (ek owner order de; partition me purane owner ke writes reject, edits rukte hain par diverge nahi). Presence + offline local edits → **availability** (eventual).
+**CAP choice:** document edits ke liye hum **consistency** chunte hain — ek owner har op ko order deta hai; partition me purane owner ke writes reject hote hain, to edits rukte hain par doc diverge kabhi nahi. Presence aur offline local edits ke liye **availability** — wo eventual hain aur thodi staleness chalegi.
 
-## Step 3: Estimation (sirf jo design badle)
+## Step 3: Estimation — sirf woh numbers jo design badlein
 
-- 100M DAU, peak ~10M docs open → **~10M concurrent WebSockets**. ~50K connections/server → **~200+ WebSocket servers**.
-- Active editor ~2–5 ops/sec. 10M editors → **~20–50M ops/sec** total, par per doc sirf kuch hundred ops/sec.
-- Op ~100 bytes. Busy doc ka log mahine me MBs → **snapshots** chahiye, load pe poora log replay nahi.
+Estimation apne aap me matlab nahi rakhta. Number tabhi tak nikalo jab tak wo koi decision force na kare, phir ruk jao.
 
-> **Bolo:** "Total ops bahut, per-doc load chhota. Isliye document = unit of sharding: ek doc ka traffic ek server pe."
+- **Connection count ek fleet force karta hai, ek box nahi.** 100M DAU, peak ~10M docs open → **~10M concurrent WebSockets** open rehte hain. ~50K long-lived connections per server pe wo **~200+ WebSocket servers** hain — to turant ek routing tier chahiye jo kisi doc ke har editor ko *usi* server pe bheje.
+- **Total ops bahut, par per-doc load chhota — aur yahi key insight hai.** Ek active editor ~2–5 ops/sec; 10M editors = **~20–50M ops/sec** total, jise koi ek DB nahi sambhalta. Par koi bhi ek doc sirf kuch hundred ops/sec dekhta hai. To natural unit of sharding **document** hi hai: ek doc ka poora traffic ek server pe, jise wo memory me bina cross-server coordination ke order kar le.
+- **Log bina rukke badhta hai, isliye snapshots chahiye.** Op ~100 bytes; busy doc ka op log mahine me megabytes. Har open pe poora log replay load ko slow banata hai aur hamesha slow hi karta rehta — isliye periodic **snapshots** lo aur sirf last snapshot ke baad wale ops replay karo.
+
+> **Bolo:** "Total ops bahut par per-doc load chhota, isliye document mera unit of sharding hai — ek doc ka traffic ek owner server pe, memory me order."
 
 ## Step 4: Core entities
 
@@ -93,10 +97,16 @@ WS   /docs/{docId}/live
 
 ## Step 6: High-level design
 
-**Simple v1:** client → ek Doc Service (WebSocket) → ek Postgres `operations` table + broadcast. FRs pure. Kahan tootega:
-- **10M WebSockets** ek server pe nahi → ~200 servers + doc_id routing
-- **20–50M ops/sec** ek Postgres nahi → Cassandra op log
-- Lamba log replay slow → S3 snapshots
+Live design ka sabse saaf tareeka: sabse simple cheez banao, phir har requirement se use todo.
+
+**v1 — strawman.** Ek Doc Service har editor ka WebSocket rakhta hai, har op ek Postgres `operations` table me append karta hai, aur baaki ko broadcast karta hai. Ek chhote doc ke liye ye sach me functional requirements pura karta hai, aur ye bolna plus point hai. Ab ise ek-ek number se todo:
+
+1. **10M WebSockets ek server pe nahi aate.** → ~200 WebSocket servers ke aage ek **WS Router** lagao aur `doc_id` se route karo taaki ek doc ke saare editors **same** server pe aayein — yahi ek single owner ko bina distributed consensus ops order karne deta hai.
+2. **Par "same server" ko ek stable, fail-overable mapping chahiye.** Static config server mare to doc move nahi kar sakta. → Ring membership aur per-doc **owner lease/epoch** **ZooKeeper/etcd** me rakho, taaki "ek doc = ek owner" crash me bhi bacha rahe.
+3. **20–50M ops/sec ek Postgres ke liye bahut hai.** → Op log **Cassandra** me append karo, `doc_id` partition + `version` clustering key — linear write scaling, koi manual sharding nahi.
+4. **Har open pe mahine-bhar ka log replay slow hai.** → Owner har 500 ops pe ek **S3 snapshot** likhta hai, to loading "latest snapshot + kuch ops" hai, poori history nahi.
+
+Isi reasoning se ye architecture banta hai:
 
 ```mermaid
 flowchart LR
@@ -113,29 +123,22 @@ flowchart LR
   API -- "permission change RPC" --> DS
 ```
 
-**Har component kyun:**
-- **WS Router:** consistent hashing se `doc_id` → ek Document Server; saare editors **same server** pe. Round-robin → cross-server pub/sub + distributed ordering.
-- **Document Server:** doc ka single owner. Order, OT transform, version, broadcast. **Presence bhi yahin memory me** (saare editors yahin), Redis nahi chahiye.
-- **ZooKeeper/etcd:** ring membership + owner lease/epoch → "ek doc = ek owner". Static config se failover nahi.
-- **Op log (Cassandra):** **20–50M appends/sec**, `doc_id` partition, `version` clustering key. Postgres → bahut manual sharding.
-- **Snapshots (S3):** doc already memory me → owner har 500 ops pe async S3 me likhe + `snapshot_version` update. **Kafka nahi**: ek producer/consumer, replay nahi.
-- **Postgres:** doc metadata + permissions. Chhota, relational, strong consistency.
+Requirements se map: FR1 (create/share) → Doc API + Postgres; FR2 (live co-edit) → WS Router + Document Server + Cassandra; FR3 (cursors/presence) → Document Server memory; FR4 (history/restore) → S3 snapshots + Cassandra op log.
 
-**FR → component:** FR1 → Doc API + Postgres, FR2 → WS Router + Document Server + Cassandra, FR3 → Document Server memory, FR4 → S3 snapshots + Cassandra op log.
+**Ek request ko diagram me chalao:**
+1. **Open / load (read).** Browser → LB → Doc API. API Postgres me permission check karta hai, latest S3 snapshot + Cassandra se uske baad wale kuch ops leke client ko bhejta hai — to bada doc bhi ek snapshot read + chhoti tail me khulta hai.
+2. **Connect.** WebSocket LB → WS Router → `hash(doc_id)` se us doc ke Document Server (uske single owner) pe. Editor presence usi owner ki memory me judta hai — alag presence store nahi, kyunki har editor already isi ek server pe hai.
+3. **Edit (write).** Client op apne `baseVersion` ke saath bhejta hai. Owner use order karta hai, OT transform karta hai un ops ke against jo client ne nahi dekhe, naya monotonic `version` deta hai, Cassandra op log me append karta hai, aur *phir* ack + broadcast karta hai. Ack se pehle append hi acked edit ko lose hona impossible banata hai.
+4. **Snapshot (background).** Har 500 ops pe owner — jiske paas already pura doc memory me hai — current state async S3 me likhta hai aur Postgres me `snapshot_version` badhata hai, agle open ka replay chhota rakhta hai.
+5. **Permission change.** Doc API Postgres update karta hai aur owner ko RPC karta hai taaki live editors turant downgrade/upgrade ho; miss hua RPC 60s cache TTL se pakda jaata hai.
 
-**Flow (kaise behta hai):**
-1. **Open / load (read):** Browser → LB → Doc API; API Postgres se permission check karta hai, phir latest S3 snapshot + Cassandra se snapshot ke baad wale ops leke client ko bhejta hai.
-2. **Connect:** WS connection LB → WS Router → `hash(doc_id)` se us doc ke Document Server (single owner) pe route; editor presence usi owner ki memory me judta hai.
-3. **Edit (write):** client op bhejta hai → Document Server order deta hai, OT transform karta hai, naya `version` deta hai, append-only Cassandra op log me likhta hai (source of truth), phir baaki editors ko broadcast karta hai.
-4. **Snapshot (background):** har 500 ops pe owner doc ka current state async S3 me likhta hai aur `snapshot_version` Postgres me update karta hai — taaki agla open log replay chhota rahe.
-5. **Permission change:** API Postgres update karta hai + owner ko RPC bhejta hai taaki live editors turant apply ho.
-
-**Kya kahan rehta hai:**
-- **Postgres:** doc metadata, permissions, `snapshot_version`. Chhota, relational, strong.
-- **Cassandra op log:** har op append-only, `doc_id` partition + `version` clustering — source of truth.
-- **S3 snapshots:** periodic full-state snapshots taaki poora log replay na karna pade.
-- **Document Server memory:** live doc state + presence (koi Redis nahi, sab ek owner pe).
-- **ZooKeeper:** ring membership + owner lease/epoch ("ek doc = ek owner").
+**Kya kahan rehta hai, aur kyun:**
+- **WS Router** — consistent hashing `doc_id` → ek Document Server map karta hai taaki saare editors ek server share karein. Round-robin cross-server pub/sub + distributed ordering force karta — bilkul wahi complexity jo hum bacha rahe hain.
+- **Document Server (owner)** — doc ka single orderer: version deta, OT transform, broadcast, aur live state **aur presence** memory me rakhta hai. Ek owner hi concurrent editing ko ek simple sequential problem bana deta hai.
+- **ZooKeeper/etcd** — ring membership + owner lease/epoch jo "ek doc = ek owner" ko crash me bhi sach rakhta hai; static config failover nahi kar sakta.
+- **Cassandra op log** — source of truth: har op append-only, `doc_id` partition, `version` clustering key. Ye **20–50M appends/sec** absorb karta hai; Postgres yahan matlab endless manual sharding.
+- **S3 snapshots** — periodic full-state snapshots taaki poora log kabhi replay na karna pade. Owner khud likhta hai (state already memory me), isliye **Kafka nahi** — ek producer, ek consumer, replay ki zaroorat nahi.
+- **Postgres** — doc metadata, permissions, `snapshot_version`: chhota, relational, strongly consistent config jaha joins aur constraints maayne rakhte hain.
 
 ## Step 7: Main flow: do log ek saath type karte hain
 
@@ -161,6 +164,14 @@ Client bhi incoming ops pe same transform karta hai.
 
 ## Step 8: Data model & DB choice
 
+Pehle access patterns likho aur har ek se sahi store niklega. Op log append-only writes ka firehose hai jo per-doc range se read hota hai; metadata chhota relational config hai; snapshots bade immutable blobs hain.
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| Op log | ~20–50M append-only writes/sec, `doc_id` + `version >` range se read | **Cassandra** (PK `doc_id`, CK `version`) | linear write scaling, partition+clustering key se exact range read, koi join nahi |
+| Doc metadata, permissions | chhota, relational, open pe read, consistency maayne rakhti | **Postgres** | joins (doc + permissions), constraints, share check pe strong read |
+| Snapshots | bade immutable blobs, har 500 ops pe likhe, per open ek baar read | **S3** | sasta durable object storage; multi-MB blobs kisi DB me nahi |
+
 ```sql
 -- Cassandra
 operations(doc_id, version, user_id, op_blob, ts, PRIMARY KEY (doc_id, version))
@@ -170,7 +181,9 @@ documents(doc_id PK, title, owner_id, snapshot_version, snapshot_url, updated_at
 permissions(doc_id, user_id, role, PRIMARY KEY (doc_id, user_id))
 ```
 
-Doc load: S3 se latest snapshot + Cassandra se `WHERE doc_id = ? AND version > snapshot_version` → sirf kuch hundred ops replay.
+Doc load phir sirf itna: S3 se latest snapshot + Cassandra se `WHERE doc_id = ? AND version > snapshot_version` → sirf kuch hundred ops replay, poori history kabhi nahi.
+
+**Sab kuch ek database me kyun nahi?** Akela op log hi karoron appends/sec hai — use Postgres pe daalo to kuch hafton me sharding aur write amplification se ladoge, us data ke liye jise sirf per-doc range read chahiye, joins nahi. Cassandra wo linear write scaling aur range read muft deta hai. Par Cassandra open pe permission check ka bura ghar hai (real joins nahi, kamzor multi-row transactions), isliye chhota relational metadata Postgres pe rehta hai jaha uski guarantees kaam aati hain. Aur multi-megabyte snapshots dono me se kisi me nahi — S3 per byte ek order sasta hai. Teen stores, har ek ek access shape se match.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 

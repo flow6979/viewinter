@@ -39,24 +39,25 @@ askedAt: [Meta, Twitter, Amazon, Google, LinkedIn, ShareChat]
 
 **Out of scope:** likes/comments write path, notifications, search, ML ranking detail.
 
-**Non-functional (priority order me)**
-1. **Latency:** feed load p99 < 200 ms
-2. **Availability:** feed reads 99.99%, thoda stale chalega
-3. **Freshness:** post p95 ~5 sec me followers ki feed me (eventual)
-4. **Scale:** 300M DAU, ~35K feed reads/sec vs 600 posts/sec
+**Non-functional — priority order me.** Ye order poori architecture decide karta hai, isliye soch-samajh ke bolo:
+1. **Feed-load latency.** Feed app ki home screen hai, baar-baar khulti hai, isliye p99 < 200 ms. Har open pe 200 followees ki posts merge karna afford nahi — isiliye feeds precompute karke cache hoti hain, live query nahi.
+2. **Read availability.** Feed reads 99.99% hon, aur thoda stale chalega. 5-second purani content wali feed koi baat nahi; feed na khulna crisis hai — isliye reads tab bhi chalein jab write/fan-out side degraded ho.
+3. **Freshness eventual.** Post p95 ~5 sec me followers tak pahunche, ye chalega — isi se fan-out async (queue se) ho sakta, poster ko block kiye bina.
+4. **Scale.** 300M DAU, ~35K feed reads/sec vs sirf 600 posts/sec — bhaari read-skewed system, yahi core wajah hai ki hum kaam write time pe (fan-out) karte hain taaki reads saste rahein.
 
-**CAP choice:** AP. Post 5 sec late chalega, feed na khulna nahi.
+**CAP choice:** AP. Post 5 sec late chalega; feed na khulna nahi — isliye availability chunte hain aur feed pe eventual consistency accept karte hain.
 
 ## Step 3: Estimation (sirf jo design badle)
 
-- Posts: 50M/day ≈ **600/sec**, peak ~3K/sec.
-- Feed reads: 300M × 10 opens ≈ 3B/day ≈ **35K/sec**, peak ~150K → har baar compute nahi.
-- Fan-out: 600 × 200 avg = **120K feed inserts/sec**, manageable.
-- Queue: ~600 events/sec (peak 3K), bade authors 1K-follower batches → kuch hazaar msgs/sec; Kafka-level nahi.
-- Celebrity: 1 post × 100M followers = 100M writes. **Asli problem.**
-- Feed cache: 300M × 500 ids × 8 bytes ≈ **1.2 TB** Redis; sirf active users.
+Is step ka matlab wo ek number dhoondhna hai jo obvious design ko tode — aur yahan wo celebrity hai.
 
-> **Bolo:** "Average fan-out 120K writes/sec, manageable. Celebrity post = 10 crore writes, isliye hybrid."
+- **Read:write skew feeds precompute karna justify karta hai.** Posts 50M/day ≈ **600/sec** (peak ~3K/sec), par feed reads 300M DAU × ~10 opens ≈ 3B/day ≈ **35K/sec**, peak ~150K. Feed ko 150K baar/sec zero se assemble nahi kar sakte, isliye feeds precompute karke cache se padhni hain.
+- **Average fan-out bada hai par theek.** 600 posts/sec × 200 avg followers = **~120K feed inserts/sec**. Bahut hai, par steady aur workers me parallelisable, to normal users ke liye fan-out-on-write chalta hai.
+- **Queue mamooli hai — yahi Kafka ko bahar karta.** Post events ~600/sec (peak 3K); bade authors ko 1K-follower batches me baantein to bhi sirf kuch hazaar msgs/sec. Ye SQS ka territory hai, Kafka ka nahi — ek consumer ke liye Kafka ka throughput ya replay nahi chahiye.
+- **Celebrity wo number hai jo sab todta hai.** Ek 100M-follower account ki ek post = **10 crore feed writes**. Itne fan-out pe pure push minutes legi aur workers ko doob degi. *Yahi ek case* wajah hai ki sabke liye push nahi kar sakte aur hybrid chahiye (normal ke liye push, celebrities ke liye pull).
+- **Feed cache size affordable hai.** 300M active users × 500 ids × 8 bytes ≈ **~1.2 TB** Redis agar sirf active users ke post_ids rakhein — isi liye feed me ids rehti hain, poore posts nahi.
+
+> **Bolo:** "Reads writes se bahut bade (150K vs 3K), isliye feeds precompute. Average fan-out (120K/sec) theek — ek number jo use todta hai wo celebrity ki 10-crore-write post hai, isliye model hybrid hai."
 
 ## Step 4: Core entities
 
@@ -87,9 +88,16 @@ GET  /feed?cursor=<lastPostId>&limit=20                → {posts[], nextCursor}
 
 > **Bolo:** "Cursor pagination, offset nahi: offset pe naye posts se duplicates/skip, aur bade offset slow."
 
-## Step 6: High-level design
+## Step 6: High-level design — chhote se shuru karo, phir numbers use todein
 
-**Simple v1:** service + Postgres (`posts`, `follows`), feed = pull merge query. FRs pure, par: 150K reads/sec × 200 authors → precomputed Redis feed; 120K inserts/sec → queue + workers; celebrities → hybrid; 50M posts/day → Cassandra.
+Pehle pull-based strawman banao, phir har number use precompute aur hybrid model ki taraf dhakele.
+
+**v1 — strawman.** Ek service Postgres ke upar `posts` aur `follows` tables ke saath; feed ek live query hai: "jin logon ko follow karta hoon unki latest posts, time se sorted." Ye sahi aur bilkul simple hai, aur chhote graph ke liye sach me sahi jawab. Ab numbers use todte hain:
+
+1. **150K feed reads/sec × 200 followees live query ko todta hai.** Har open pe 200 authors ki recent posts join + sort karna us volume pe p99 < 200 ms nahi de sakta. → **Har user ki feed Redis me precompute karo** (post_ids ka ZSET) taaki read ek range query ho, 200-way merge nahi.
+2. **Precompute ko kaam write path se bahar karne wala chahiye.** Poster 200 feeds me likhne ka wait nahi kar sakta. → Posting aur feed-writing ke beech **queue (SQS) + fan-out workers** daalo; Post Service sirf save + enqueue karta, workers inserts async karte.
+3. **Celebrities fan-out-on-write ko todte hain.** 100M-follower post ko 100M feeds me push karna minutes leta aur workers ko doob deta. → **Hybrid** jao: normal authors ke liye push, aur celebrities ke liye push skip karke read time pe unki recent posts **pull** karke feed me merge.
+4. **50M posts/day + time-ordered reads single Postgres ko todte hain.** → Posts **Cassandra** me rakho (write-heavy, author-wise time-ordered), aur bada media DB se bilkul bahar **S3 + CDN** me, post me sirf URL.
 
 ```mermaid
 flowchart LR
@@ -109,26 +117,20 @@ flowchart LR
   CDN --> S3[("S3 media")]
 ```
 
-**FR mapping:** FR1 → Post Service + Cassandra + S3/CDN. FR2 → Follow Graph Service. FR3 → Feed Service + Redis feed (queue + Fan-out Workers bharte hain).
+Defend karne layak structural idea: **read-time kaam kam karte hain fan-out write time pe karke**, aur ek exception (celebrities) pull se handle hota — yahi split design ka dil hai.
 
-**Har component kyun** (alternatives Step 10 me):
-- **Post Service:** save + queue event, fan-out ka wait nahi.
-- **Follow Graph Service:** dono directions (follows + followers) consistent likhe; Feed + Fan-out dono padhte.
-- **Feed Service:** Redis ids + celebrity posts merge → hydrate → rank.
-- **S3 + CDN:** client → S3 pre-signed URL, CDN se serve.
+**Ek request ko diagram me chalao:**
+1. **Post (write).** Client → Gateway → Post Service. Post Service ek Snowflake `post_id` (time-sortable) deta, post ko Cassandra me likhta, SQS pe `post-created` event daalta, aur turant client ko ack karta — fan-out ka wait kabhi nahi, yahi posting ko fast rakhta.
+2. **Fan-out (async).** Fan-out Workers event lete, Follow Graph Service se author ke followers maangte, aur **normal** author ke liye har follower ki Redis feed me post_id `ZADD` karke 500 pe trim karte. **Celebrity** author ke liye push bilkul skip — post sirf `user_posts` me rehti, read time pe pull hone ke liye.
+3. **Media.** Client bytes seedha S3 pe pre-signed URL se upload karta; post me sirf URL rehta, aur download CDN se — to media kabhi app servers se nahi behta.
+4. **Feed read.** Client → Gateway → Feed Service. Ye Redis se pushed post_ids padhta, kisi bhi followed celebrity ki recent posts merge karta (cached `user_posts` se), details post cache / Cassandra se hydrate karta, rank karta, aur cursor ke saath wapas deta. Merge sasta hai kyunki user muthhi bhar celebrities hi follow karta.
 
-**Flow (kaise behta hai):**
-1. **Post (write):** Client → Gateway → Post Service. Post Service post ko Posts DB (Cassandra) me likhta, phir SQS pe `post-created` event daalke turant client ko ack — fan-out ka wait nahi.
-2. **Fan-out (async):** Fan-out Workers SQS se event lete, Follow Graph Service se author ke followers nikalte, aur normal authors ke liye har follower ki Redis feed cache me post_id `ZADD` karke 500 pe trim karte. Celebrity authors skip (pull pe chhoda).
-3. **Media:** client pre-signed URL se seedha S3 pe upload karta; feed me sirf URL rehta, download CDN se.
-4. **Feed read:** Client → Gateway → Feed Service. Feed Service Redis se pushed post_ids leta, followed celebrities ki recent posts merge karta, phir details Posts DB/cache se hydrate karke rank karta → cursor ke saath wapas.
-
-**Kya kahan rehta hai:**
-- **Posts DB (Cassandra):** posts ka source of truth; write-heavy, author-wise time-ordered.
-- **Follow Graph DB:** follows + followers dono directions, fan-out aur read dono padhte.
-- **SQS fan-out queue:** `post-created` events ka buffer, retries + DLQ, workers autoscale.
-- **Redis feed cache:** per-user `feed:{id}` ZSET — sirf post_ids, max 500 (derived data).
-- **S3 + CDN:** media bytes aur unka delivery.
+**Kya kahan rehta hai, aur kyun:**
+- **Posts DB (Cassandra)** — posts ka source of truth; write-heavy (50M/day) aur author-wise time-ordered read, jo bilkul Cassandra ki partition-plus-clustering strength hai, jahan Postgres me manual sharding karni padti.
+- **Follow Graph DB** — dono directions store karta (kise follow karta hoon, aur mere followers); followers index wahi hai jo fan-out padhta taaki pata chale kahan push karna. Graph DB nahi, kyunki sirf 1-hop lookups karte hain.
+- **SQS fan-out queue** — `post-created` events ko retries + DLQ ke saath buffer karta aur workers ko backlog pe autoscale deta. SQS (Kafka nahi) kyunki ek consumer hai aur volume sirf kuch hazaar msgs/sec.
+- **Redis feed cache** — per-user `feed:{id}` ZSET jisme **sirf post_ids**, max 500. Ye derived data hai (rebuildable), to Redis ki volatility theek hai, aur ids-only ise 500× ki jagah ~1.2 TB pe rakhta.
+- **S3 + CDN** — media bytes aur unka delivery, bandwidth aur latency bachane ko app servers se bahar.
 
 ## Step 7: Main flow: post karna aur feed padhna
 
@@ -155,7 +157,16 @@ sequenceDiagram
   FS-->>U: posts and nextCursor
 ```
 
-## Step 8: Data model & DB choice
+## Step 8: Data model & DB choice — store access pattern se chuno
+
+Pehle access patterns likho; har ek apne store ki taraf ishaara karta:
+
+| Data | Access pattern | Store | Ye store kyun |
+|---|---|---|---|
+| Posts | write-heavy, "author ki latest N" read, post_id se | **Cassandra** (`user_posts`: PK author_id, CK post_id DESC) | 50M writes/day pe time-ordered partition reads, joins nahi chahiye |
+| Follow graph | 1-hop: mere followees, aur author ke followers | **Sharded MySQL / Cassandra**, dono directions | dono taraf simple key lookups; fan-out ko reverse index chahiye |
+| Home feed | per user newest-first read, 150K reads/sec | **Redis ZSET** `feed:{user_id}` (sirf ids, max 500) | in-memory range reads; derived data, to volatility theek |
+| Hydration ke liye post details | har read pe post_id se `MGET` | **Redis HASH** `post:{post_id}`, miss → Cassandra | hot read path pe per post Cassandra hit se bachta |
 
 ```sql
 posts(post_id PK, author_id, text, media_urls, created_at)
@@ -169,9 +180,7 @@ Redis ZSET       feed:{user_id}  → member = post_id, score = post_id (time)  m
 Redis HASH       post:{post_id}  → post details cache
 ```
 
-- **Posts → Cassandra:** write-heavy, simple lookups. `user_posts`: partition author_id, cluster post_id desc.
-- **Follow graph → sharded MySQL/Cassandra**, dono directions. Graph DB nahi: sirf 1-hop queries.
-- **Feed → Redis:** derived data, kho jaye to rebuild.
+**Sab kuch ek DB me kyun nahi?** Teeno data shapes alag directions me kheenchte hain. Posts ek write-heavy, time-ordered firehose hai jo sirf author se padhi jaati — Cassandra ka partition-plus-clustering model fit hai, aur Postgres me 50M/day jamte hi manual sharding karni padti. Follow graph dono taraf chhote key lookups hai; use wo *reverse* (followers) index chahiye jo fan-out padhta, jo relational model me denormalisation banta jisse ladna padta. Feed pure derived, rebuildable data hai jo 150K baar/sec padhi jaati — ye memory (Redis) me honi chahiye, aur ise durably store karna wasted cost hoti kyunki hum hamesha pull se rebuild kar sakte. Ek store ek saath write-optimised, graph-shaped, aur sub-ms in-memory nahi ho sakta, isliye har ke liye sahi tool.
 
 ## Step 9: Deep dives (interviewer yahin pressure dalega)
 
@@ -273,7 +282,7 @@ flowchart LR
 
 ## 2-minute recap (interview se pehle ye padho)
 
-> Feed Redis me precompute (post_ids, max 500). Post → Cassandra + SQS event (Kafka nahi). Workers followers ki feeds me push; celebrities pull + merge (hybrid); inactive skip. Feed Service: ids → hydrate → rank → cursor (last Snowflake post_id). Media: pre-signed URL → S3 → CDN.
+> Reads writes se bahut bade, isliye feeds Redis me precompute (sirf post_ids, max 500). Post Cassandra me jaata + ek SQS event (Kafka nahi — ek consumer, mamooli volume). Fan-out workers post_id har follower ki feed me push karte; wo ek case jo pure push ko todta hai wo celebrity ki 100M-write post hai, isliye celebrities ko pull pe chhoda jaata aur read time pe merge kiya jaata — hybrid model — aur inactive users ko fan-out bachane ko skip karte. Feed Service ids padhta → details post cache se hydrate → rank → cursor deta (last Snowflake post_id, jo time-sortable hai to pages stable rehte). Media client → pre-signed URL → S3 jaata aur CDN se serve hota, kabhi app servers se nahi.
 
 ## Checklist
 
