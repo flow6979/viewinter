@@ -136,6 +136,21 @@ flowchart LR
 
 **Mapping:** FR1 → Post Service, S3, Kafka, Image Processor (stories: TTL). FR2 → Graph + MySQL. FR3 → Fan-out, Redis, Feed Service, CDN. FR4 → Engagement, Cassandra, Redis counters.
 
+**Flow (how it moves):**
+1. **Upload:** the app PUTs image bytes straight to S3 via a pre-signed URL (bypassing app servers). S3 drops an "upload event" on Kafka → the Image Processor picks it up, makes 3 sizes + WebP/AVIF, and writes them back to S3.
+2. **Post write:** app → Gateway → Post Service writes metadata to **Cassandra** (source of truth), then emits a `post.live` event to Kafka.
+3. **Fan-out (async):** Fan-out workers consume `post.live`, look up the author's followers (from Graph/MySQL), and push the `post_id` into each active follower's **Redis feed list**. Celebrity posts are not fanned out.
+4. **Feed read:** Gateway → Feed Service reads the precomputed `post_id` list from **Redis**, merges in celebrity posts, hydrates from Cassandra, and ranks; images come from the CDN (hit → CDN, miss → S3).
+5. **Engagement:** a like/comment → Engagement Service → Cassandra (truth) + increments **Redis counters**.
+
+**What lives where:**
+- **S3:** original + resized image bytes. Written once, read crores of times.
+- **CDN:** edge cache of image bytes; on a miss it pulls from S3.
+- **Cassandra:** source of truth for posts, likes, comments (high write volume).
+- **Sharded MySQL:** the follow graph, only two-direction lookups (followers/followees).
+- **Redis feeds + counters:** a precomputed `post_id` list per active user + like/comment counters.
+- **Kafka post-events:** durable log of upload + `post.live`; multiple consumers (processor, fan-out, notifications) + replay.
+
 ## Step 7: Main flow: from photo upload to feed
 
 ```mermaid

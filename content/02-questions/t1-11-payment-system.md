@@ -127,6 +127,19 @@ flowchart LR
 
 **Mapping:** FR1 → Payment Service, Postgres, outbox/SQS/Dispatcher. FR2 → Vault, PSP Adapter, Webhook Ingest. FR3 → ledger reverse entries. FR4 → ledger + Recon.
 
+**Flow (kaise behta hai):**
+1. **Tokenize:** `Customer checkout` card ko `Token Vault` (PCI zone) me bhejta hai aur `tok_abc` wapas paata hai; raw card number baaki system me kabhi nahi aata.
+2. **Charge (write):** `Merchant backend` → `API Gateway` → `Payment Service`. Service `Postgres` me intent row + ledger entries + outbox row **ek hi transaction** me likhta hai (idempotency `txn_id` pe), phir `PSP Adapter + Router` ke zariye `PSP` ko async call karta hai.
+3. **Confirm (async):** `PSP` `webhook` bhejta hai → `Webhook Ingest` signature verify + `psp_event_id` dedup karke `Payment Service` ko deta hai, jo intent ko SUCCEEDED/FAILED mark karta hai (`Postgres`).
+4. **Merchant notify:** `Outbox relay worker` committed outbox rows ko `SQS merchant-events` me daalta hai → `Merchant Webhook Dispatcher` merchant ko retry ke saath notify karta hai; haar pe `DLQ`.
+5. **Reconcile:** roz `Reconciliation job` `S3 PSP settlement files` padh kar `Postgres` ledger se milan karta hai.
+
+**Kya kahan rehta hai:**
+- **Token Vault:** raw card numbers (sirf PCI zone me), baaki ko sirf token.
+- **Postgres:** `payments` state machine, double-entry `ledger`, aur `outbox` — source of truth, ACID + unique constraints.
+- **SQS merchant-events + DLQ:** merchant webhook events buffer + per-message retry; fail hue DLQ me.
+- **S3 PSP settlement files:** PSP ki daily settlement files, recon ka input.
+
 ## Step 7: Main flow: card payment
 
 ```mermaid

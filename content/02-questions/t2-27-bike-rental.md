@@ -132,6 +132,20 @@ flowchart LR
 - **Postgres:** reservations, rides, vehicle status: ACID + conditional transitions. **TSDB:** route replay, disputes, battery analytics.
 - **Geofence Service:** zone polygons (H3 pre-indexed), end-ride check. **Payment / Wallet:** pre-check at unlock, idempotent debit at end.
 
+**Flow (kaise behta hai):**
+1. **Search (read):** User app → Gateway → **Vehicle / Search Service** → **Redis GEO** pe `GEOSEARCH` (< 50 ms) → paas ke available vehicles.
+2. **Unlock (write):** Gateway → **Ride Service** → **Postgres** pe conditional update (reserve: available → reserved, race-safe) + **Payment/Wallet** pre-check. Phir **Command Service** `cmdId` ke saath **MQTT Broker** se **Vehicle IoT lock** ko unlock bhejta, ack ka wait, timeout pe retry.
+3. **Ride telemetry (async):** vehicle **MQTT** par pings bhejta (QoS 1) → **Kafka telemetry** (ek stream, kai consumers): **Location Consumer** latest point **Redis GEO** me likhta, pura track **Time-series DB** me jaata, aur **Ops Dashboard** heatmaps banata.
+4. **End ride (write):** Ride Service **Geofence Service** se check (H3 zone me hai ya nahi) → Postgres me ride close + status transition → **Payment/Wallet** idempotent debit → Command Service lock command.
+
+**Kya kahan rehta hai:**
+- **Postgres:** reservations, rides, vehicle status — ACID + conditional transitions (source of truth).
+- **Redis GEO:** sirf available vehicles ka latest point, fast search.
+- **MQTT Broker:** 100K persistent device connections, cloud ↔ device commands/pings.
+- **Kafka (telemetry):** ek telemetry stream, 3+ consumers + replay.
+- **Time-series DB:** full route history — replay, disputes, battery analytics.
+- **Geofence Service:** zone polygons (H3 pre-indexed); **Payment / Wallet:** wallet balance + debits.
+
 ## Step 7: Main flow: scan-to-unlock aur end ride
 
 ```mermaid

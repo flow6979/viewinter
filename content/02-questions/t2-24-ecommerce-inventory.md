@@ -131,6 +131,22 @@ flowchart LR
 - **Outbox + SNS/SQS:** DB write + event atomic; ~3K/sec, per-consumer retries + DLQ → **Kafka nahi** (replay ya ~100K/sec pe hota).
 - **WMS → SQS:** stock changes (inward, damage, returns) retry ke saath.
 
+**Flow (kaise behta hai):**
+1. **Browse (read):** Client → Gateway → **Catalog + Search Service**. Search query → **Elasticsearch**; product detail → pehle **Redis cache + CDN** (hit → p99 < 200ms), miss pe **Catalog Postgres** se padh ke cache bhar deta.
+2. **Cart:** Gateway → **Cart Service** → **Cart DynamoDB** (per-user KV, high-availability writes, TTL). Catalog/orders se alag, taaki cart hamesha writable rahe.
+3. **Checkout (write, source of truth):** **Order Service** saga chalaata hai: **Inventory Service** → **Inventory Postgres** pe conditional UPDATE (stock reserve), order insert **Orders Postgres** me — dono apne outbox row ke saath ek hi txn me. Phir **Payment Gateway** call; fail → compensating release.
+4. **Async (events):** outbox relay dono DB (**Orders**, **Inventory**) se **SNS topic + SQS queues** pe publish karta hai (DB write + event atomic); consumers (**shipping, search indexer, notifications**) apne-apne queue se padhte, per-consumer retry + DLQ.
+5. **Stock-in (external):** **Warehouse WMS** → **SQS** → **Inventory Service**, jo inward/damage/returns ko Inventory Postgres me apply karta (2nd writer).
+
+**Kya kahan rehta hai:**
+- **Catalog Postgres (JSONB):** product catalog source of truth, kam writes (~500GB).
+- **Redis cache + CDN:** hot product detail, read fast path (p99 < 200ms).
+- **Elasticsearch:** 100M SKUs ka search index (full-text + typo + facets).
+- **Cart DynamoDB:** per-user carts, AP/high-availability, TTL se expire.
+- **Orders Postgres + outbox:** orders + saga state, aur outbox rows.
+- **Inventory Postgres + outbox:** stock counts source of truth (checkout + WMS dono writers), + outbox rows.
+- **SNS topic + SQS queues:** domain events fan-out, per-consumer retry + DLQ (~3K/sec).
+
 ## Step 7: Main flow: checkout to order confirm
 
 ```mermaid

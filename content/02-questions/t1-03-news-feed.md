@@ -117,6 +117,19 @@ flowchart LR
 - **Feed Service:** Redis ids + celebrity posts merge → hydrate → rank.
 - **S3 + CDN:** client → S3 pre-signed URL, CDN se serve.
 
+**Flow (kaise behta hai):**
+1. **Post (write):** Client → Gateway → Post Service. Post Service post ko Posts DB (Cassandra) me likhta, phir SQS pe `post-created` event daalke turant client ko ack — fan-out ka wait nahi.
+2. **Fan-out (async):** Fan-out Workers SQS se event lete, Follow Graph Service se author ke followers nikalte, aur normal authors ke liye har follower ki Redis feed cache me post_id `ZADD` karke 500 pe trim karte. Celebrity authors skip (pull pe chhoda).
+3. **Media:** client pre-signed URL se seedha S3 pe upload karta; feed me sirf URL rehta, download CDN se.
+4. **Feed read:** Client → Gateway → Feed Service. Feed Service Redis se pushed post_ids leta, followed celebrities ki recent posts merge karta, phir details Posts DB/cache se hydrate karke rank karta → cursor ke saath wapas.
+
+**Kya kahan rehta hai:**
+- **Posts DB (Cassandra):** posts ka source of truth; write-heavy, author-wise time-ordered.
+- **Follow Graph DB:** follows + followers dono directions, fan-out aur read dono padhte.
+- **SQS fan-out queue:** `post-created` events ka buffer, retries + DLQ, workers autoscale.
+- **Redis feed cache:** per-user `feed:{id}` ZSET — sirf post_ids, max 500 (derived data).
+- **S3 + CDN:** media bytes aur unka delivery.
+
 ## Step 7: Main flow: post karna aur feed padhna
 
 ```mermaid

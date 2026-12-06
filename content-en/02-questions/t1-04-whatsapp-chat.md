@@ -131,6 +131,19 @@ flowchart LR
 - **Redis seq counter:** 600K `INCR`/sec; Cassandra LWT = 4 Paxos round trips.
 - **Kafka:** 2 consumer groups (group fan-out, push), replay after a push outage.
 
+**Flow (how it moves):**
+1. **Send + persist:** Sender → L4 LB → its Connection Server → Message Service. The Message Service takes the chat's next `seq_no` from the Redis seq counter, then inserts into Cassandra with `IF NOT EXISTS` (clientMsgId) — that is durability. Only after the insert does the sender get the **sent tick**.
+2. **Deliver (online):** the Message Service looks up the receiver's server in the Session Registry and routes to that Connection Server → receiver device. The device's ack becomes a delivered/read receipt that flows back to the sender.
+3. **Deliver (offline):** receiver not in the registry → the message is already safe in Cassandra; the Message Service puts an event on Kafka → a Push worker sends FCM/APNs. On reconnect the client pulls pending messages via `afterSeq`.
+4. **Group:** the Message Service stores one copy + an event on Kafka (partitioned by chat_id); the Group fan-out worker pushes to online members and notifies offline ones.
+
+**What lives where:**
+- **Cassandra:** source of truth for messages + receipts, partitioned by `chat_id`, sorted by `seq_no`.
+- **Redis seq counter:** per-chat monotonic `seq_no` (`INCR`), for ordering + gap detection.
+- **Session Registry (Redis):** `user_id → server_id` + presence, TTL 30–60s, refreshed by heartbeat.
+- **Kafka (by chat_id):** buffer for group fan-out + push events, per-chat order, replay.
+- **S3 + CDN:** media bytes; the message holds only the `mediaUrl`.
+
 ## Step 7: Main flow: sending a 1:1 message
 
 ```mermaid

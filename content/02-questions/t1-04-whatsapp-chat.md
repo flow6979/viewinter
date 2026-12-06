@@ -131,6 +131,19 @@ flowchart LR
 - **Redis seq counter:** 600K `INCR`/sec; Cassandra LWT = 4 Paxos round trips.
 - **Kafka:** 2 consumer groups (group fan-out, push), push outage ke baad replay.
 
+**Flow (kaise behta hai):**
+1. **Send + persist:** Sender → L4 LB → uska Connection Server → Message Service. Message Service Redis seq counter se chat ka agla `seq_no` leta, phir Cassandra me `IF NOT EXISTS` (clientMsgId) insert — yahi durability. Insert ke baad hi sender ko **sent tick**.
+2. **Deliver (online):** Message Service Session Registry se receiver ka server dhoondh ke uske Connection Server ko route karta → receiver device. Device ka ack delivered/read receipt banke wapas sender tak.
+3. **Deliver (offline):** receiver registry me nahi → message Cassandra me pehle se safe; Message Service Kafka pe event daalta → Push worker FCM/APNs bhejta. Online aane pe client `afterSeq` se pending pull karta.
+4. **Group:** Message Service ek copy store karta + Kafka (chat_id pe partitioned) pe event; Group fan-out worker online members ko push, offline ko notification.
+
+**Kya kahan rehta hai:**
+- **Cassandra:** messages + receipts ka source of truth, `chat_id` pe partition, `seq_no` pe sorted.
+- **Redis seq counter:** per-chat monotonic `seq_no` (`INCR`), ordering + gap detection.
+- **Session Registry (Redis):** `user_id → server_id` + presence, TTL 30–60s, heartbeat se refresh.
+- **Kafka (by chat_id):** group fan-out + push events ka buffer, per-chat order, replay.
+- **S3 + CDN:** media bytes; message me sirf `mediaUrl`.
+
 ## Step 7: Main flow: 1:1 message bhejna
 
 ```mermaid

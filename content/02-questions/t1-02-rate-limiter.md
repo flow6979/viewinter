@@ -112,6 +112,18 @@ flowchart LR
 - **Rules DB, gateways poll:** kuch hazaar rules, rarely change; 30 sec poll + local cache → check path pe zero extra call.
 - **Metrics:** kitne 429, kis rule se → galat rule turant pakdo.
 
+**Flow (kaise behta hai):**
+1. **Rules load:** Rules admin API changes Postgres me likhta; har gateway 30 sec me poll karke local cache refresh karta. Check path pe koi DB call nahi.
+2. **Allowed:** Client → LB → API Gateway. Gateway local cache se rule match karta, phir `rl:{rule}:{client}` pe Redis Cluster me ek Lua script (refill + check + decrement) atomically chalata. Tokens bache → request Backend services ko forward, headers me remaining quota.
+3. **Rejected:** Lua `allowed=false` de → gateway seedha `429 + Retry-After` client ko, backend tak jaata hi nahi.
+4. **Observability:** har decision (allow/429, rule id) Metrics ko jaata; galat rule ya spike turant dikhe.
+
+**Kya kahan rehta hai:**
+- **Redis Cluster:** per-key bucket state (`tokens`, `last_refill_ts`), key pe sharded, hot aur short-lived; durability nahi chahiye.
+- **Rules DB (Postgres):** rules ka source of truth (capacity, refill rate, scope); kam, rarely change, audit.
+- **Gateway local cache:** rules ki copy, 30 sec poll se refresh — check path ko ek round trip pe rakhta.
+- **Metrics/alerts:** 429 counts aur rule-wise breakdown.
+
 ## Step 7: Main flow: ek request check karna
 
 ```mermaid

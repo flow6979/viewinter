@@ -110,6 +110,19 @@ flowchart LR
 - **Postgres sync insert:** ~1,000 rows → **Kafka nahi**, spike DB tak aata hi nahi.
 - **Expiry worker (har 30 sec):** unpaid expire, stock wapas; 1,000 rows ka DB scan kaafi.
 
+**Flow (kaise behta hai):**
+1. **Page load:** user **CDN** se static product page leta hai — 5 lakh QPS origin tak aata hi nahi.
+2. **Waiting room:** "buy" click → Gateway (bot filter) → Waiting Room Service user ko **Redis queue ZSET** me daalta hai (FIFO). Turn aane pe user ko reserve karne ka token milta hai.
+3. **Reservation (write):** Reservation Service **Redis stock + Lua** script chalata hai — atomic stock check + decrement + user dedup ek hop me. Success hone par **Postgres** me reservation row sync insert hoti hai (sirf ~1,000 winners, isliye no Kafka).
+4. **Order + payment:** Order Service reservation ko order me badalta hai aur Payment Gateway se charge karta hai; order Postgres me likhta hai.
+5. **Expiry (background):** Expiry worker har 30 sec unpaid reservations ko Postgres me expire karta hai aur stock **Redis** me wapas add karta hai.
+
+**Kya kahan rehta hai:**
+- **CDN:** static product page — bulk read traffic yahin absorb hota hai.
+- **Redis queue ZSET:** waiting-room order (FIFO), fairness ke liye.
+- **Redis stock + Lua:** live stock counter + per-user dedup; atomic decrement ka source of truth during sale.
+- **Postgres sales, reservations, orders:** winners ka durable record — reservations, orders, payments (ACID).
+
 ## Step 7: Main flow: buy click se order tak
 
 ```mermaid

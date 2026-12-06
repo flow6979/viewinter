@@ -123,6 +123,20 @@ flowchart LR
 
 **Mapping:** FR1 → Frontier, Fetchers, Parser, URL Filter. FR2 → S3, Kafka, Metadata DB. FR3 → robots cache + per-domain queues. FR4 → `next_crawl_at` + Frontier priority.
 
+**Flow (kaise behta hai):**
+1. **Schedule:** `Seed URLs` `URL Frontier` me jaate hain; Frontier priority + per-domain politeness ke hisab se URL `Fetcher workers` ko deta hai.
+2. **Fetch (write):** `Fetchers` pehle `DNS cache` aur `robots.txt cache` dekhte hain, phir `Internet` se page khींchte hain, raw HTML `S3 raw HTML` me daalte hain, aur ek event `Kafka page-fetched` me bhejte hain.
+3. **Parse + discover:** `Kafka` → `Parser + Link Extractor`. Parser links nikal kar absolute + normalize karta hai aur `URL Filter + Bloom filter` ko bhejta hai; naye (unseen) URLs wapas `URL Frontier` me loop karte hain.
+4. **Dedup + store:** Parser `Content Dedup (simhash)` ko bhejta hai; near-duplicate skip, baaki ka metadata `Metadata DB (Cassandra)` me. Saath me `Kafka` se `Indexer` alag consumer group ke roop me consume karta hai.
+
+**Kya kahan rehta hai:**
+- **URL Frontier:** pending URLs, priority + per-domain queues, `next_crawl_at`; disk-backed (RocksDB).
+- **DNS cache / robots.txt cache:** resolved IPs (~short TTL) aur per-domain robots rules (~24 hr), taaki fetcher idle na baithe.
+- **S3 raw HTML:** fetched page bytes (blobs, ~100 TB).
+- **Kafka page-fetched:** fetched-page events buffer + 7-day replay, do consumer groups (Parser + Indexer).
+- **Bloom filter:** seen-URL membership (domain-sharded with frontier nodes).
+- **Metadata DB (Cassandra):** per-page metadata (URL, hash, fetch time, simhash).
+
 ## Step 7: Main flow: ek URL crawl karna
 
 ```mermaid

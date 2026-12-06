@@ -123,6 +123,20 @@ flowchart LR
 
 **FR → component:** FR1 → Doc API + Postgres, FR2 → WS Router + Document Server + Cassandra, FR3 → Document Server memory, FR4 → S3 snapshots + Cassandra op log.
 
+**Flow (kaise behta hai):**
+1. **Open / load (read):** Browser → LB → Doc API; API Postgres se permission check karta hai, phir latest S3 snapshot + Cassandra se snapshot ke baad wale ops leke client ko bhejta hai.
+2. **Connect:** WS connection LB → WS Router → `hash(doc_id)` se us doc ke Document Server (single owner) pe route; editor presence usi owner ki memory me judta hai.
+3. **Edit (write):** client op bhejta hai → Document Server order deta hai, OT transform karta hai, naya `version` deta hai, append-only Cassandra op log me likhta hai (source of truth), phir baaki editors ko broadcast karta hai.
+4. **Snapshot (background):** har 500 ops pe owner doc ka current state async S3 me likhta hai aur `snapshot_version` Postgres me update karta hai — taaki agla open log replay chhota rahe.
+5. **Permission change:** API Postgres update karta hai + owner ko RPC bhejta hai taaki live editors turant apply ho.
+
+**Kya kahan rehta hai:**
+- **Postgres:** doc metadata, permissions, `snapshot_version`. Chhota, relational, strong.
+- **Cassandra op log:** har op append-only, `doc_id` partition + `version` clustering — source of truth.
+- **S3 snapshots:** periodic full-state snapshots taaki poora log replay na karna pade.
+- **Document Server memory:** live doc state + presence (koi Redis nahi, sab ek owner pe).
+- **ZooKeeper:** ring membership + owner lease/epoch ("ek doc = ek owner").
+
 ## Step 7: Main flow: do log ek saath type karte hain
 
 ```mermaid

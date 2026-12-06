@@ -121,6 +121,20 @@ flowchart LR
 - **S3 archive:** ES se ~10x sasta. **TSDB:** numbers aggregate ES se sasta + fast.
 - **Alert Evaluator:** thresholds TSDB pe, log patterns Kafka stream pe.
 
+**Flow (kaise behta hai):**
+1. **Ingest (write):** host ka **Fluent Bit agent** files tail karta, disk pe buffer, batch + gzip → **Ingest Gateway** (API key auth, per-tenant quota + rate limit) → **Kafka logs topic**. App network ka wait nahi karti.
+2. **Process + store:** **Processors** Kafka se padhte (consumer group 1): parse, enrich, mask, sample. Output do jagah — searchable logs → **Elasticsearch** (hot-warm-cold), aur raw/compressed copy → **S3 archive**.
+3. **Metrics (alag path):** host ka **Metrics agent** seedha **Time-series DB** me numbers likhta (Kafka bypass).
+4. **Alerting (async):** **Alert Evaluator** do source dekhta — TSDB pe threshold rules, aur **Kafka** stream pe log-pattern rules (consumer group 2) → match pe **PagerDuty / Slack**.
+5. **Read:** log search → **Kibana / Query UI** → Elasticsearch (purana data → S3 via Athena, minutes); metrics/dashboards → **Grafana** → TSDB.
+
+**Kya kahan rehta hai:**
+- **Kafka (logs topic):** durable ingest buffer, ES down pe 72h safe + replay; 2 consumer groups ka source.
+- **Elasticsearch (hot-warm-cold):** recent 7-30 din ke logs, fast search index.
+- **S3 archive:** compressed long-term logs (1 saal), ES se ~10x sasta.
+- **Time-series DB:** numeric metrics, aggregate ES se sasta + fast.
+- (**Alert Evaluator** stateful nahi — bas TSDB + Kafka ko evaluate karta hai.)
+
 ## Step 7: Main flow: log line se search tak
 
 ```mermaid

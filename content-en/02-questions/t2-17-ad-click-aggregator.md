@@ -106,6 +106,18 @@ flowchart LR
 - **S3 + Spark:** cheap raw copy, exact nightly recount = billing truth.
 - **Query Service:** thin; picks the rollup (minute/hour/day).
 
+**Flow (how it moves):**
+1. **Click (write):** user browser → Click Service writes the click to the **Kafka clicks topic** (acks=all), then 302-redirects the user (stateless, fast).
+2. **Real-time path:** **Flink** consumes clicks from Kafka, aggregates over event-time windows + watermarks (exactly-once checkpoints), and writes per-minute rollups to **OLAP (Druid/ClickHouse)**.
+3. **Batch path (accuracy):** from the same Kafka, the **S3** sink keeps a cheap copy of raw clicks; nightly, **Spark** does a daily batch exact recount and writes to **OLAP** (correction) and the **Billing DB** (billing truth).
+4. **Dashboard read:** advertiser → Query Service picks the rollup (minute/hour/day) and returns slice-and-dice from **OLAP** in < 1 sec.
+
+**What lives where:**
+- **Kafka clicks topic:** durable log of raw clicks; 2 consumers (Flink, S3 sink) + 7-day replay.
+- **OLAP (Druid/ClickHouse):** pre-aggregated minute/hour/day rollups — fast dashboard queries.
+- **S3 raw clicks:** a cheap immutable copy of every click; source for the nightly recount.
+- **Billing DB:** Spark's exact daily totals = the source of truth for billing.
+
 ## Step 7: Main flow: from click to dashboard
 
 ```mermaid

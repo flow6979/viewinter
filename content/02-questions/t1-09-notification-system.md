@@ -126,6 +126,18 @@ flowchart LR
 - **Cassandra:** inbox TTL 90 din.
 - **Tracking Service:** provider webhooks (delivered, bounced) + opens/clicks; alag scale.
 
+**Flow (kaise behta hai):**
+1. **Ingest:** `Internal services` (ya `Scheduler`) `Notification API` ko hit karte hain. API `Redis` me pref check, dedup aur rate-limit karta hai, phir message ko channel + priority ke hisab se sahi `Kafka` topic me daal kar caller ko 202 de deta hai.
+2. **Fan-out by channel:** `Kafka` se `Push/SMS/Email/In-app workers` apne-apne topic consume karte hain (alag pools → ek channel ki outage baaki ko na roke).
+3. **Deliver:** Push/SMS/Email workers `Providers (APNs/FCM, Twilio, SES)` ko call karte hain; In-app worker seedha `Cassandra inbox` me likhta hai. SMS fail → `DLQ topic`.
+4. **Track (async):** provider delivery callbacks `Tracking Service` pe aate hain, jo status (delivered/bounced/opens) `Cassandra` me update karta hai.
+
+**Kya kahan rehta hai:**
+- **Redis:** prefs cache, dedup keys, rate-limit counters — sub-ms, hot rows Postgres se bachate hain.
+- **Kafka (topics per channel + priority):** events buffer, spike absorb, replay (buggy template ke baad), 2 consumers.
+- **DLQ topic:** fail hue messages (jaise SMS outage) side me, retry/inspect ke liye.
+- **Cassandra:** per-user inbox + delivery status, 90-din TTL.
+
 ## Step 7: Main flow: order delivered notification
 
 ```mermaid

@@ -111,6 +111,19 @@ flowchart LR
 - **Redis:** 20% of links = 80% of traffic → 90%+ hit ratio.
 - **Kafka:** 2 consumer groups (analytics loader + abuse detection), 7-day replay (rerun after an aggregation bug).
 
+**Flow (how it moves):**
+1. **Create:** Client → LB → Write Service. The Write Service takes the next id from its local range (hits the etcd/ZooKeeper range counter only when the range is exhausted), turns the id into a Base62 code, then inserts into the DB with `IF NOT EXISTS` (source of truth). Returns the code.
+2. **Redirect (cache hit):** Client → LB → Redirect Service → Redis cache. Hit → 302 Location immediately, DB untouched.
+3. **Redirect (cache miss):** on a miss the Redirect Service reads `long_url` from the DB → `SET ... EX 24h` in Redis → 302. Negative misses are cached with a short TTL too.
+4. **Analytics (async):** each redirect pushes a click event to Kafka (does not block the redirect). The analytics consumer reads events and writes them to ClickHouse.
+
+**What lives where:**
+- **DB (Cassandra / DynamoDB):** source of truth for `short_code → long_url`, sharded by code, 10-year retention (~180 TB).
+- **Range counter (etcd / ZooKeeper):** hands out per-server id ranges; hit only on range refill (~5 calls/sec).
+- **Redis cache:** `code → long_url` for hot codes (TTL 24h) + negative cache; serves 90%+ of redirects.
+- **Kafka:** click-events buffer, 2 consumer groups, 7-day replay.
+- **ClickHouse / OLAP:** aggregated click analytics (counts, country, day) — off the redirect path.
+
 ## Step 7: Main flow: create and redirect
 
 ```mermaid

@@ -105,6 +105,18 @@ flowchart LR
 - **Lease reaper:** expired lease wale `RUNNING` rows → `SCHEDULED`.
 - **DLQ:** SQS redrive, manual inspection.
 
+**Flow (kaise behta hai):**
+1. **Create (write):** Client → Job API → `INSERT` job + pehla execution row Postgres me (`hash(job_id)` shard), status `SCHEDULED`. Yahi source of truth.
+2. **Schedule (background):** har shard ka Scheduler leader (DB **lease row** jeet ke) har second current bucket ke due rows `QUEUED` karke SQS ready queue me daalta hai.
+3. **Run (background):** Worker pool SQS se message uthata hai, row ko conditional update se `RUNNING` + **fencing token** set karta hai, job chalata hai, phir `SUCCEEDED`/`FAILED` Postgres me likhta hai. Visibility timeout = lease.
+4. **Retry / fail:** FAILED → backoff ke saath wapas `SCHEDULED`; max attempts ke baad SQS DLQ me.
+5. **Reaper:** Lease reaper expired lease wale `RUNNING` rows ko `SCHEDULED` kar deta hai taaki crashed worker ka job dobara chale (idempotency fencing token se).
+
+**Kya kahan rehta hai:**
+- **Postgres (sharded):** jobs + executions ka source of truth — schedule, status, attempts, fencing token.
+- **SQS ready queue:** ready-to-run jobs; per-message visibility timeout retry/lease deta hai.
+- **SQS DLQ:** max-retry ke baad fail jobs, manual inspection ke liye.
+
 ## Step 7: Main flow: due job se completion tak
 
 ```mermaid

@@ -124,6 +124,21 @@ flowchart LR
 
 **FR → component:** FR1 → Reco Service + Precomputed Redis + Ranking. FR2 → Vector Index. FR3 → Kafka + Flink + Feature Store. FR4 → trending (Flink) + content embeddings + exploration slot.
 
+**Flow (kaise behta hai):**
+1. **Serve (read):** Client → Gateway → Reco Service. Pehle **Precomputed recs (Redis)** me user ki ready list dekhte hain — hit (< 5ms) to filter + top-N return. Miss (naya/cold user, ya stale) → fallback path.
+2. **Candidate generation (fallback / personalize):** Reco Service **Vector Index (ANN)** se ~hundreds nearest items nikalta hai, aur **Feature Store (Redis)** se real-time features (last 10 items, aaj ke skips, trending) 500-item batch me padhta hai.
+3. **Rank:** candidates + features → **Ranking Service** (GBDT/NN on ~500) → sorted list; Reco Service filter (already-seen, out-of-stock) + exploration slot lagaake return karta hai.
+4. **Write (events):** har impression/click/skip → Event Collector (validate + batch) → **Kafka**. Yahin se 3 consumer groups fan-out.
+5. **Async — online:** **Flink** Kafka padhke < 1 min me features **Feature Store** me likhta hai. **Async — offline:** **S3** sink raw events archive karta hai (~1TB/day); daily **Offline Training (Spark+GPU)** S3 se padhke embeddings → **Vector Index**, model → **Model Registry**, aur active users ki lists → **Precomputed recs**.
+
+**Kya kahan rehta hai:**
+- **Kafka (events):** raw interaction stream, 7-day replay; sabhi downstream consumers ka source.
+- **S3 (Data Lake):** pura event history, sasti, offline training ka input.
+- **Feature Store (Redis):** per-user/per-item fresh features; training aur serving dono isi ko padhte (consistency).
+- **Vector Index (ANN):** item embeddings, nearest-neighbor candidate lookup (~5ms over 10M).
+- **Model Registry:** trained ranking/embedding models, versioned; serving yahan se model uthata.
+- **Precomputed recs (Redis):** active users ki ready top-N list, serving ka fast path (< 5ms).
+
 ## Step 7: Main flow: home feed serve karna
 
 ```mermaid

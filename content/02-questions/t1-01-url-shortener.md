@@ -111,6 +111,19 @@ flowchart LR
 - **Redis:** 20% links = 80% traffic → 90%+ hit ratio.
 - **Kafka:** 2 consumer groups (analytics loader + abuse detection), 7-day replay (aggregation bug ke baad rerun).
 
+**Flow (kaise behta hai):**
+1. **Create:** Client → LB → Write Service. Write Service apni local range se agla id leta (range khatam hone pe hi etcd/ZooKeeper range counter se naya block), id → Base62 code, phir DB me `IF NOT EXISTS` insert (source of truth). Code client ko wapas.
+2. **Redirect (cache hit):** Client → LB → Redirect Service → Redis cache. Hit → 302 Location turant, DB touch nahi.
+3. **Redirect (cache miss):** Redis miss → Redirect Service DB se `long_url` padhe → Redis me `SET ... EX 24h` → 302. Negative miss bhi short TTL cache.
+4. **Analytics (async):** har redirect ek click event Kafka me daalta (redirect ko block nahi karta). Analytics consumer events padh ke ClickHouse me likhta.
+
+**Kya kahan rehta hai:**
+- **DB (Cassandra / DynamoDB):** `short_code → long_url` ka source of truth, code pe sharded, 10 saal retention (~180 TB).
+- **Range counter (etcd / ZooKeeper):** per-server id ranges allot karta; sirf range refill pe hit (~5 calls/sec).
+- **Redis cache:** hot codes ka `code → long_url` (TTL 24h) + negative cache; 90%+ redirects yahin se.
+- **Kafka:** click events ka buffer, 2 consumer groups, 7-day replay.
+- **ClickHouse / OLAP:** aggregated click analytics (counts, country, day) — redirect path se bahar.
+
 ## Step 7: Main flow: create aur redirect
 
 ```mermaid

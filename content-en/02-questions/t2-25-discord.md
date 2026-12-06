@@ -127,6 +127,21 @@ flowchart LR
 - **Elasticsearch:** full-text over PBs (Scylla can't).
 - **Voice SFU:** media on a separate path.
 
+**Flow (how it moves):**
+1. **Connect:** Client → **Load Balancer** → a **Gateway Server** (WebSocket) opens; the connection is stateful and holds the user's subscriptions. The gateway writes the session + heartbeat to **Presence (Redis)**.
+2. **Send (write):** REST send → **API Service** → **Message Service**: permission check (role/member from Postgres), mint a **Snowflake ID**, then write the message to **ScyllaDB** (source of truth).
+3. **Fan-out (real-time):** the Message Service finds the owner **Guild Service** shard via consistent hashing on `guild_id` and makes a direct RPC; the Guild Service pushes to the relevant **Gateway Servers** for that guild, which deliver to subscribers. (No gateway hears everything.)
+4. **Async (events):** after the Scylla write the Message Service produces to **Kafka** (retry, or CDC). Two consumer groups: the **Elasticsearch indexer** (search) and the **Read State Service** (unread/mentions).
+5. **Read (history/search):** channel scroll → messages from ScyllaDB; a search query → Elasticsearch.
+
+**What lives where:**
+- **ScyllaDB (messages):** message-history source of truth, 60K+ writes/sec, 5TB/day.
+- **Postgres:** guilds, roles, members — relational, strongly consistent.
+- **Presence (Redis):** online sessions + heartbeats, ephemeral TTL data (~250K writes/sec).
+- **Kafka:** post-write event stream, 2 consumer groups + replay for reindex (~180K/sec).
+- **Elasticsearch:** full-text search index over PB-scale messages.
+- **Read State Service:** per-user unread counts + mentions.
+
 ## Step 7: Main flow: sending a message in a channel
 
 ```mermaid

@@ -104,6 +104,19 @@ flowchart LR
 - **Cassandra:** still lakhs of writes/sec after batching, key access only.
 - **Archiver:** cron, snapshot to S3 at board end (history, prizes).
 
+**Flow (how it moves):**
+1. **Score write (async):** the Game/Match Service puts every score event on **Kafka** (`user_id` partition = per-user order).
+2. **Worker:** the Score Worker consumes events, dedups by `eventId`, sums deltas in 200 ms batches, then pipelines `ZINCRBY` into the **Redis ZSET boards** and does a durable write to **Cassandra** `user_scores`.
+3. **Rank read:** client → Gateway → Leaderboard Service checks the **Top-N cache (1 sec)** first; hit → return immediately. Miss or a single user's rank → `ZREVRANGE`/`ZREVRANK` on the **Redis ZSET**.
+4. **Archive (background):** at board end the Archiver cron takes the final board snapshot from **Redis** and writes it to **S3** (history, prizes).
+
+**What lives where:**
+- **Kafka score events:** durable log of score updates; partitioned by `user_id`, replay to rebuild.
+- **Redis ZSET boards:** the live sorted leaderboard(s) — source for top-N and per-user rank reads.
+- **Cassandra user_scores:** durable store of each user's score (still lakhs of writes/sec after batching, key access).
+- **Top-N cache (1 sec):** in-process top-N list; 100x fewer Redis reads.
+- **S3 snapshots:** final standings after board end (history, prizes).
+
 ## Step 7: Main flow: score update and rank read
 
 ```mermaid

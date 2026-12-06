@@ -117,6 +117,19 @@ flowchart LR
 - **Feed Service:** Redis ids + celebrity posts merge → hydrate → rank.
 - **S3 + CDN:** client → S3 via pre-signed URL, served from CDN.
 
+**Flow (how it moves):**
+1. **Post (write):** Client → Gateway → Post Service. The Post Service writes the post to the Posts DB (Cassandra), then puts a `post-created` event on SQS and acks the client immediately — it does not wait for fan-out.
+2. **Fan-out (async):** Fan-out Workers pull the event from SQS, read the author's followers from the Follow Graph Service, and for normal authors `ZADD` the post_id into each follower's Redis feed cache, trimming to 500. Celebrity authors are skipped (left to pull).
+3. **Media:** the client uploads directly to S3 via a pre-signed URL; the feed holds only the URL, downloads come from the CDN.
+4. **Feed read:** Client → Gateway → Feed Service. The Feed Service reads pushed post_ids from Redis, merges recent posts of followed celebrities, then hydrates details from the Posts DB/cache and ranks → returns with a cursor.
+
+**What lives where:**
+- **Posts DB (Cassandra):** source of truth for posts; write-heavy, time-ordered per author.
+- **Follow Graph DB:** both directions (follows + followers), read by both fan-out and reads.
+- **SQS fan-out queue:** buffer of `post-created` events, retries + DLQ, workers autoscale.
+- **Redis feed cache:** per-user `feed:{id}` ZSET — post_ids only, max 500 (derived data).
+- **S3 + CDN:** media bytes and their delivery.
+
 ## Step 7: Main flow: posting and reading the feed
 
 ```mermaid

@@ -115,6 +115,19 @@ flowchart LR
 - **Redis:** holds + waiting room + cache.
 - **Outbox + worker:** outbox row in the booking txn, worker sends SMS/email with retries; solves dual-write.
 
+**Flow (how it moves):**
+1. **Search + seat map (read):** Client → Gateway → Show Service. The Show Service checks Redis cache first, on a miss reads the Postgres read replica (search via `pg_trgm`, seat map). Slightly stale is fine (AP).
+2. **Hold:** Client → Gateway → Booking Service → Redis `SET hold:show:seat NX PX 600000`. OK → holdId + 10 min expiry; the seat frees itself when the TTL lapses.
+3. **Confirm (write):** on payment success (gateway webhook) the Booking Service inserts the booking in one Postgres primary txn — `UNIQUE(show_id, seat_id)` blocks double booking — writes the outbox row in the same txn, then DELs the Redis hold. Primary replicates to the read replica.
+4. **Notify (async):** the Notification worker reads pending outbox rows and sends via the SMS/email provider with retries; booking is not slowed.
+
+**What lives where:**
+- **Postgres primary:** source of truth for bookings + seats, `UNIQUE(show_id, seat_id)`, idempotency key, outbox table — all strong consistency lives here.
+- **Postgres read replica:** search and seat-map reads (eventual).
+- **Redis:** seat holds (short TTL) + waiting room + hot cache; the DB constraint stays safe even if it is down.
+- **Payment Gateway:** external charge + webhook.
+- **Notification worker → SMS/email:** outbox-driven ticket delivery.
+
 ## Step 7: Main flow: booking a seat
 
 ```mermaid

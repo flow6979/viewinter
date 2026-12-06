@@ -129,6 +129,21 @@ flowchart LR
 
 **FR → component:** FR1 → Gateway + Chat Service + Router + GPU pools, FR2 → DynamoDB/Cassandra, FR3 → Chat Service cancel → Router → GPU, FR4 → pgvector + context builder.
 
+**Flow (how it moves):**
+1. **Gate:** client → API Gateway; auth + per-user/tier rate-limit check against Redis counters. If it passes, an SSE connection to the Chat Service opens.
+2. **Context build (read):** Chat Service writes the user message to the Messages DB, builds the prompt from history + RAG chunks from pgvector (`user_id` filter), and runs the input through Safety/Moderation.
+3. **Route + admit:** the Model Router picks small vs large and, based on the pool's KV-cache capacity, places the request in the per-model in-memory priority queue (tier priority).
+4. **Stream (write-back):** the GPU pool generates tokens → Chat Service streams them to the client over SSE, passes output through Moderation, and saves the completed message to the Messages DB. On cancel, Chat Service → Router → GPU stops.
+5. **Usage (background):** Chat Service emits a usage event to Kafka per request; Billing and ClickHouse Analytics consume it independently (replay after a billing bug).
+
+**What lives where:**
+- **Messages DB (DynamoDB/Cassandra):** conversation history, ~1.5TB/day; source of truth.
+- **Redis:** per-user/tier rate-limit counters, shared across all gateway nodes.
+- **Vector DB (pgvector):** RAG embeddings, filtered by `user_id`.
+- **In-memory priority queue (per model):** pending inference requests, tier priority (not persistent — the client waits on SSE).
+- **Kafka:** durable log of usage events, 3 consumers + replay.
+- **ClickHouse:** usage events for analytics.
+
 ## Step 7: Main flow: sending a message and streaming
 
 ```mermaid

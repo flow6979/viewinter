@@ -115,6 +115,19 @@ flowchart LR
 
 **FR → component:** FR1 → Search Service + snapshot, FR2 → Business Service + Redis + Postgres, FR3 → Business Service + Postgres + Rating Job, FR4 → Business Service + Postgres (reaches the index at the next nightly build).
 
+**Flow (how it moves):**
+1. **Nearby search (read):** Mobile app → API Gateway → Location Search Service; it returns the top ~20 business IDs from its in-memory geo index (< 10ms), then batch-gets their details from the Business Service.
+2. **Detail hydrate (read):** Business Service checks the Redis business cache first (`biz:{id}`); on a miss it reads Postgres (read replica) and sets the cache.
+3. **Review (write):** Business Service writes a new review to the Postgres primary — source of truth, only ~12 writes/sec.
+4. **Rating rollup (background):** the Rating Job runs every 10 min on cron, recomputes `avg_rating` + `review_count` from new reviews, and updates Postgres.
+5. **Index build (background):** the Index Builder scans a read replica nightly, builds the geo index, writes an S3 snapshot; Search Service nodes load this snapshot on start + nightly (new businesses appear at the next build).
+
+**What lives where:**
+- **Postgres (primary + read replicas):** source of truth for businesses, reviews, ratings.
+- **Redis business cache:** `biz:{id}` hot business details, ~400K lookups/sec.
+- **Location Search Service memory:** the ~6GB geo index (lat/lng → business IDs), a full copy per node.
+- **S3 index snapshot:** the nightly-built geo index so new nodes start in seconds without a DB scan.
+
 ## Step 7: Main flow: nearby search
 
 ```mermaid

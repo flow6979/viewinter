@@ -131,6 +131,22 @@ flowchart LR
 - **Outbox + SNS/SQS:** DB write + event atomic; ~3K/sec, per-consumer retries + DLQ → **not Kafka** (that is for replay or ~100K/sec).
 - **WMS → SQS:** stock changes (inward, damage, returns) with retries.
 
+**Flow (how it moves):**
+1. **Browse (read):** Client → Gateway → **Catalog + Search Service**. A search query → **Elasticsearch**; product detail → first **Redis cache + CDN** (hit → p99 < 200ms), on miss read from **Catalog Postgres** and populate the cache.
+2. **Cart:** Gateway → **Cart Service** → **Cart DynamoDB** (per-user KV, high-availability writes, TTL). Kept apart from catalog/orders so the cart stays writable.
+3. **Checkout (write, source of truth):** the **Order Service** runs the saga: **Inventory Service** → conditional UPDATE on **Inventory Postgres** (reserve stock) and an order insert into **Orders Postgres** — each with its outbox row in the same txn. Then call the **Payment Gateway**; on failure, a compensating release.
+4. **Async (events):** the outbox relay publishes from both DBs (**Orders**, **Inventory**) to the **SNS topic + SQS queues** (DB write + event atomic); consumers (**shipping, search indexer, notifications**) read their own queue with per-consumer retries + DLQ.
+5. **Stock-in (external):** **Warehouse WMS** → **SQS** → **Inventory Service**, which applies inward/damage/returns to Inventory Postgres (2nd writer).
+
+**What lives where:**
+- **Catalog Postgres (JSONB):** product catalog source of truth, few writes (~500GB).
+- **Redis cache + CDN:** hot product detail, the read fast path (p99 < 200ms).
+- **Elasticsearch:** search index over 100M SKUs (full-text + typos + facets).
+- **Cart DynamoDB:** per-user carts, AP/high-availability, expired via TTL.
+- **Orders Postgres + outbox:** orders + saga state, plus outbox rows.
+- **Inventory Postgres + outbox:** stock counts source of truth (both checkout + WMS write), plus outbox rows.
+- **SNS topic + SQS queues:** domain-event fan-out, per-consumer retries + DLQ (~3K/sec).
+
 ## Step 7: Main flow: checkout to order confirm
 
 ```mermaid

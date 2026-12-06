@@ -122,6 +122,20 @@ flowchart LR
 - **Redis:** replicas don't save a viral hot key, a cache does. `INCR` ~100K ops/sec per node.
 - **Upload vs Video Service:** uploads rare + heavy, watches 100x + latency-sensitive. In v1, one service.
 
+**Flow (how it moves):**
+1. **Upload:** Creator hits `API Gateway` → `Upload Service` for pre-signed multipart URLs; `Upload Service` creates a row in `Metadata DB` (status `UPLOADING`). Bytes go straight to the `S3 raw bucket`, never through the service.
+2. **Transcode (async):** on upload complete, `Upload Service` → `Transcode Orchestrator` → `SQS task queue`. `Transcode Workers` pull a task, read the raw video, write HLS renditions to the `S3 processed bucket`, and set status `READY` in `Metadata DB`.
+3. **Watch read:** Viewer hits `API Gateway` → `Video Service`. It checks `Redis cache` first (hit → serve), on a miss loads the row from `Metadata DB` and populates the cache; the view count `INCR` also lands in Redis.
+4. **Playback:** the client requests segments from the `CDN`; on an edge miss the CDN origin-pulls from the `S3 processed bucket` and caches them.
+
+**What lives where:**
+- **S3 raw bucket:** original upload bytes (input to transcode).
+- **S3 processed bucket:** HLS segments / renditions (CDN origin).
+- **Metadata DB:** video rows, status (`UPLOADING`/`READY`), source of truth.
+- **SQS task queue:** transcode tasks buffer + retry (visibility timeout, DLQ).
+- **Redis cache + view counters:** hot metadata rows + per-video `INCR` counters; absorbs the viral hot key.
+- **CDN:** segments cached at the edge, ~15 Tbps egress.
+
 ## Step 7: Main flow: upload and processing
 
 ```mermaid

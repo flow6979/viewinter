@@ -119,6 +119,20 @@ flowchart LR
 - **Assignment Service:** so 30 sec offers/retries do not block the order path.
 - **Location Service + WS Gateway:** 100K writes/sec (100x the order flow); polling every 5 sec by lakhs of users → push.
 
+**Flow (how it moves):**
+1. **Search (read):** user app → Gateway → Search Service checks the **Redis search cache** first (key `geohash6 + filters`, 1–2 min TTL). Hit → return immediately; miss → query **Elasticsearch** (geo + dish text + filters), cache the result, return.
+2. **Order (write):** Gateway → Order Service writes the order row to **Postgres** (state machine, ACID), charges via the Payment Gateway, then emits an order event to **Kafka**.
+3. **Assignment (async):** the Assignment Service consumes the Kafka event, finds nearby partners from **Redis GEO**, runs 30 sec offers/retries (never blocking the order path); on a match it updates the order state in Postgres.
+4. **Tracking (push):** the partner app streams its location → Location Service updates **Redis GEO** and pushes it live to the user app through the **Tracking WS Gateway** (no polling).
+5. **Notifications:** the Notification Service also consumes Kafka order events to send status updates.
+
+**What lives where:**
+- **Redis search cache:** `geohash6 + filters` → search results, 1–2 min TTL. Cuts ES load.
+- **Elasticsearch:** restaurant/dish geo index — text (typo-tolerant) + geo + filters.
+- **Postgres orders:** source of truth for the order state machine + payment (ACID).
+- **Redis GEO partners:** live partner locations, for nearest-partner lookups.
+- **Kafka order events:** durable log of the order lifecycle; 3 consumers (Assignment, Notification, +) + replay.
+
 ## Step 7: Main flow: from order to delivery
 
 ```mermaid

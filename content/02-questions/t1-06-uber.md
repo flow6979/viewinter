@@ -126,6 +126,20 @@ flowchart LR
 - **S3 history:** route replay, disputes. Cassandra tabhi jab per-ride route high QPS pe padhna ho.
 - **Maps / ETA:** road + traffic ETA.
 
+**Flow (kaise behta hai):**
+1. **Location (write-heavy):** Driver app har ~4 sec → Gateway → Location Service → Redis GEO `GEOADD` (latest overwrite). Saath hi ek event Kafka pe jaata (tracking/surge/history ke liye).
+2. **Match:** Rider request → Ride Service → Matching Service. Matching Redis GEO me `GEOSEARCH` karta, Maps ETA se rank, phir chosen driver pe `SET lock:driver NX PX 15s`. Lock mila → WebSocket Gateway se offer. Accept na ho / 15 sec timeout → lock chhodo, agla driver.
+3. **Assign:** accept pe Ride Service Postgres me conditional update (`status AVAILABLE → ON_TRIP`, ride ACCEPTED) karta — double assign ka final guard.
+4. **Live tracking (async):** driver location Kafka → WS Gateway consumer → rider ke node (Redis registry se) → rider app < 2 sec. Surge aur S3 history isi Kafka stream ke alag consumers.
+
+**Kya kahan rehta hai:**
+- **Redis GEO:** sirf latest driver location (city-wise sharded); 250K writes/sec, radius search; durability nahi.
+- **Redis locks:** `lock:driver:{id}` (TTL 15s), ek driver = ek active offer across instances.
+- **Postgres rides:** ride state machine + fare ka source of truth (ACID, conditional transitions).
+- **Kafka:** ek location stream, 3 consumer groups (tracking, surge, history) + replay.
+- **S3:** append-only location history (route replay, disputes).
+- **Maps / ETA:** external road + traffic ETA.
+
 ## Step 7: Main flow: ride request aur matching
 
 ```mermaid

@@ -113,6 +113,18 @@ flowchart LR
 
 **FR → component:** FR1 → coordinator + ring + LSM, FR2 → TTL stored with the value (checked on read, purged in compaction), FR3 → coordinator quorum logic.
 
+**Flow (how it moves):**
+1. **Route:** the Client SDK hashes the key, finds the N=3 owner nodes on the ring, and sends the request to one of them as coordinator.
+2. **Write path:** the coordinator writes to all 3 replicas; each node appends to its **WAL** then updates the memtable; success once **W replicas** ack. If a replica is down → **hinted handoff** (delivered when it returns).
+3. **Read path:** the coordinator asks **R replicas**, picks the latest version (vector clock / timestamp), and **read-repairs** stale replicas. R+W > N → strong-ish.
+4. **Membership (background):** nodes learn each other's health/membership via **gossip** — no master.
+5. **Anti-entropy (background):** replicas fix drift via **Merkle tree sync** without a full scan. TTL-expired keys are purged in compaction.
+
+**What lives where:**
+- **Memtable + WAL + SSTables (per node):** the actual key-values (LSM). WAL for durability, memtable for recent writes, SSTables for compacted data — TTL stored with the value.
+- **Consistent hashing ring:** the key → owner-nodes mapping (known to the SDK and every node).
+- **Gossip state:** each node's view of membership + health.
+
 ## Step 7: Main flow: quorum write and read
 
 ```mermaid

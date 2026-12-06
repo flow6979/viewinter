@@ -121,6 +121,18 @@ flowchart LR
 
 **Mapping:** FR1 → Client, CDN, Suggest Service, Redis. FR2 → Log Service, Kafka, Spark, Flink, Builder. FR3 → Builder filter + serve-time blocklist. FR4 → Suggest Service + per-user Redis list.
 
+**Flow (kaise behta hai):**
+1. **Suggest read:** `Client` (debounce + local cache) prefix `CDN` ko bhejta hai; hot short prefix CDN se hi serve ho jaata hai. Miss pe `API Gateway` → `Suggest Service`, jo `Redis` me prefix→top-K lookup karta hai, serve-time blocklist filter karta hai aur return.
+2. **Log (write):** har search event `Log Service` → `Kafka search-logs` me jaata hai (yeh counting path, serve path se alag).
+3. **Batch path:** `Kafka` → `S3 raw logs` archive → roz `Spark batch job` decayed counts nikalta hai → `Top-K Builder` har prefix ka top-K banata + filter karke `Redis` me versioned bulk load karta hai.
+4. **Trending path:** `Kafka` → `Stream aggregator (Flink)` 15-min sliding window → `Top-K Builder` → `Redis`, taaki fresh trending bhi usi serve path me mil jaye.
+
+**Kya kahan rehta hai:**
+- **Redis:** prefix → precomputed top-K (serve ka hot store), + per-user recent list; sharded by prefix hash.
+- **CDN:** hot short prefixes cached ~5 min (origin ka 50%+ bacha).
+- **Kafka search-logs:** search events buffer + replay (bug ke baad recount), do consumers (S3 + Flink).
+- **S3 raw logs:** raw event archive, Spark batch ka input.
+
 ## Step 7: Main flow: user "ipl" type karta hai
 
 ```mermaid

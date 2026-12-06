@@ -121,6 +121,20 @@ flowchart LR
 - **S3 archive:** ~10x cheaper than ES. **TSDB:** aggregating numbers is cheaper + faster than ES.
 - **Alert Evaluator:** thresholds on the TSDB, log patterns on the Kafka stream.
 
+**Flow (how it moves):**
+1. **Ingest (write):** the host's **Fluent Bit agent** tails files, buffers on disk, batches + gzips → **Ingest Gateway** (API key auth, per-tenant quota + rate limit) → **Kafka logs topic**. The app never waits on the network.
+2. **Process + store:** **Processors** read from Kafka (consumer group 1): parse, enrich, mask, sample. Output goes two ways — searchable logs → **Elasticsearch** (hot-warm-cold), and a raw/compressed copy → **S3 archive**.
+3. **Metrics (separate path):** the host's **Metrics agent** writes numbers straight to the **Time-series DB** (bypassing Kafka).
+4. **Alerting (async):** the **Alert Evaluator** watches two sources — threshold rules on the TSDB, and log-pattern rules on the **Kafka** stream (consumer group 2) → on a match, **PagerDuty / Slack**.
+5. **Read:** a log search → **Kibana / Query UI** → Elasticsearch (older data → S3 via Athena, minutes); metrics/dashboards → **Grafana** → TSDB.
+
+**What lives where:**
+- **Kafka (logs topic):** durable ingest buffer, 72h safe if ES is down + replay; source for 2 consumer groups.
+- **Elasticsearch (hot-warm-cold):** recent 7-30 days of logs, fast search index.
+- **S3 archive:** compressed long-term logs (1 year), ~10x cheaper than ES.
+- **Time-series DB:** numeric metrics, cheaper + faster to aggregate than ES.
+- (**Alert Evaluator** is stateless — it just evaluates the TSDB + Kafka.)
+
 ## Step 7: Main flow: from log line to search
 
 ```mermaid

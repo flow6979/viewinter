@@ -123,6 +123,20 @@ flowchart LR
 
 **Mapping:** FR1 → Frontier, Fetchers, Parser, URL Filter. FR2 → S3, Kafka, Metadata DB. FR3 → robots cache + per-domain queues. FR4 → `next_crawl_at` + Frontier priority.
 
+**Flow (how it moves):**
+1. **Schedule:** `Seed URLs` enter the `URL Frontier`; the Frontier hands URLs to `Fetcher workers` by priority + per-domain politeness.
+2. **Fetch (write):** `Fetchers` first check the `DNS cache` and `robots.txt cache`, then pull the page from the `Internet`, write the raw HTML to `S3 raw HTML`, and emit an event to `Kafka page-fetched`.
+3. **Parse + discover:** `Kafka` → `Parser + Link Extractor`. The parser extracts links, makes them absolute + normalized, and sends them to the `URL Filter + Bloom filter`; new (unseen) URLs loop back into the `URL Frontier`.
+4. **Dedup + store:** the parser also feeds `Content Dedup (simhash)`; near-duplicates are skipped, the rest's metadata goes to the `Metadata DB (Cassandra)`. Separately, the `Indexer` consumes from `Kafka` as its own consumer group.
+
+**What lives where:**
+- **URL Frontier:** pending URLs, priority + per-domain queues, `next_crawl_at`; disk-backed (RocksDB).
+- **DNS cache / robots.txt cache:** resolved IPs (short TTL) and per-domain robots rules (~24 hr), so fetchers don't sit idle.
+- **S3 raw HTML:** fetched page bytes (blobs, ~100 TB).
+- **Kafka page-fetched:** fetched-page events buffer + 7-day replay, two consumer groups (Parser + Indexer).
+- **Bloom filter:** seen-URL membership (domain-sharded with the frontier nodes).
+- **Metadata DB (Cassandra):** per-page metadata (URL, hash, fetch time, simhash).
+
 ## Step 7: Main flow: crawling one URL
 
 ```mermaid

@@ -105,6 +105,18 @@ flowchart LR
 - **Lease reaper:** `RUNNING` rows with expired leases → `SCHEDULED`.
 - **DLQ:** SQS redrive, manual inspection.
 
+**Flow (how it moves):**
+1. **Create (write):** Client → Job API → `INSERT` the job + first execution row into Postgres (`hash(job_id)` shard), status `SCHEDULED`. This is the source of truth.
+2. **Schedule (background):** each shard's Scheduler leader (holding the DB **lease row**) marks the current bucket's due rows `QUEUED` every second and pushes them to the SQS ready queue.
+3. **Run (background):** a Worker pops a message from SQS, conditionally updates the row to `RUNNING` + sets a **fencing token**, runs the job, then writes `SUCCEEDED`/`FAILED` back to Postgres. Visibility timeout = lease.
+4. **Retry / fail:** FAILED → back to `SCHEDULED` with backoff; after max attempts it goes to the SQS DLQ.
+5. **Reaper:** the Lease reaper flips `RUNNING` rows with expired leases back to `SCHEDULED` so a crashed worker's job reruns (idempotency via the fencing token).
+
+**What lives where:**
+- **Postgres (sharded):** source of truth for jobs + executions — schedule, status, attempts, fencing token.
+- **SQS ready queue:** ready-to-run jobs; per-message visibility timeout gives retries/lease.
+- **SQS DLQ:** jobs that failed after max retries, for manual inspection.
+
 ## Step 7: Main flow: from due job to completion
 
 ```mermaid

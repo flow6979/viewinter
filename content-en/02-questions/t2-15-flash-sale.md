@@ -110,6 +110,19 @@ flowchart LR
 - **Postgres sync insert:** ~1,000 rows → **no Kafka**, the spike never reaches the DB.
 - **Expiry worker (every 30 sec):** expire unpaid, return stock; a DB scan of 1,000 rows is enough.
 
+**Flow (how it moves):**
+1. **Page load:** the user gets the static product page from the **CDN** — 500K QPS never reaches the origin.
+2. **Waiting room:** a "buy" click → Gateway (bot filter) → Waiting Room Service puts the user into the **Redis queue ZSET** (FIFO). When their turn comes they get a token to reserve.
+3. **Reservation (write):** the Reservation Service runs a **Redis stock + Lua** script — atomic stock check + decrement + user dedup in one hop. On success it does a sync insert of the reservation row into **Postgres** (only ~1,000 winners, so no Kafka).
+4. **Order + payment:** the Order Service turns the reservation into an order and charges via the Payment Gateway; the order is written to Postgres.
+5. **Expiry (background):** every 30 sec the Expiry worker expires unpaid reservations in Postgres and adds the stock back into **Redis**.
+
+**What lives where:**
+- **CDN:** the static product page — absorbs the bulk read traffic here.
+- **Redis queue ZSET:** waiting-room order (FIFO), for fairness.
+- **Redis stock + Lua:** live stock counter + per-user dedup; source of truth for the atomic decrement during the sale.
+- **Postgres sales, reservations, orders:** durable record of the winners — reservations, orders, payments (ACID).
+
 ## Step 7: Main flow: from buy click to order
 
 ```mermaid

@@ -124,6 +124,21 @@ flowchart LR
 
 **FR → component:** FR1 → Reco Service + Precomputed Redis + Ranking. FR2 → Vector Index. FR3 → Kafka + Flink + Feature Store. FR4 → trending (Flink) + content embeddings + exploration slot.
 
+**Flow (how it moves):**
+1. **Serve (read):** Client → Gateway → Reco Service. First check **Precomputed recs (Redis)** for the user's ready list — on hit (< 5ms), filter + return top-N. On miss (new/cold user, or stale) → fallback path.
+2. **Candidate generation (fallback / personalize):** Reco Service pulls ~hundreds of nearest items from the **Vector Index (ANN)** and reads real-time features (last 10 items, skips today, trending) from the **Feature Store (Redis)** in a 500-item batch.
+3. **Rank:** candidates + features → **Ranking Service** (GBDT/NN on ~500) → sorted list; Reco Service applies filters (already-seen, out-of-stock) + an exploration slot and returns.
+4. **Write (events):** every impression/click/skip → Event Collector (validate + batch) → **Kafka**. From here it fans out to 3 consumer groups.
+5. **Async — online:** **Flink** reads Kafka and writes features to the **Feature Store** in < 1 min. **Async — offline:** the **S3** sink archives raw events (~1TB/day); daily **Offline Training (Spark+GPU)** reads S3 and produces embeddings → **Vector Index**, a model → **Model Registry**, and active-user lists → **Precomputed recs**.
+
+**What lives where:**
+- **Kafka (events):** raw interaction stream, 7-day replay; source for all downstream consumers.
+- **S3 (Data Lake):** full event history, cheap, the input for offline training.
+- **Feature Store (Redis):** per-user/per-item fresh features; read by both training and serving (consistency).
+- **Vector Index (ANN):** item embeddings for nearest-neighbor candidate lookup (~5ms over 10M).
+- **Model Registry:** trained ranking/embedding models, versioned; serving loads the model from here.
+- **Precomputed recs (Redis):** ready top-N list for active users, the fast serving path (< 5ms).
+
 ## Step 7: Main flow: serving the home feed
 
 ```mermaid

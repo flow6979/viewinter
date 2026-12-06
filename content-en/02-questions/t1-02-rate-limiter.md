@@ -112,6 +112,18 @@ flowchart LR
 - **Rules DB, gateways poll:** a few thousand rules, rarely change; 30 sec poll + local cache → zero extra calls on the check path.
 - **Metrics:** how many 429s, from which rule → catch a wrong rule fast.
 
+**Flow (how it moves):**
+1. **Rules load:** the Rules admin API writes changes to Postgres; each gateway polls every 30s and refreshes its local cache. No DB call on the check path.
+2. **Allowed:** Client → LB → API Gateway. The gateway matches the rule from its local cache, then runs one Lua script (refill + check + decrement) atomically against Redis Cluster on `rl:{rule}:{client}`. Tokens left → forward to Backend services, remaining quota in the headers.
+3. **Rejected:** if Lua returns `allowed=false` the gateway returns `429 + Retry-After` directly, never reaching the backend.
+4. **Observability:** every decision (allow/429, rule id) goes to Metrics; a wrong rule or spike shows up immediately.
+
+**What lives where:**
+- **Redis Cluster:** per-key bucket state (`tokens`, `last_refill_ts`), sharded by key, hot and short-lived; no durability needed.
+- **Rules DB (Postgres):** source of truth for rules (capacity, refill rate, scope); small, rarely changes, audited.
+- **Gateway local cache:** a copy of the rules, refreshed by the 30s poll — keeps the check path to one round trip.
+- **Metrics/alerts:** 429 counts and per-rule breakdown.
+
 ## Step 7: Main flow: checking one request
 
 ```mermaid

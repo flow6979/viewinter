@@ -118,6 +118,18 @@ flowchart LR
 - **Redis pub/sub + Notification Service:** `PUBLISH user:7` → the node holding the long poll wakes up. A miss is fine (cursor).
 - **Redis cache:** ACL parent chain (5–10 levels) + hot folder listings.
 
+**Flow (how it moves):**
+1. **Upload (write):** the `Client` splits the file into chunks and hashes them, asks `API Gateway` → `Metadata Service` for pre-signed URLs, and pushes new chunks straight to `S3 block storage`. Then `Metadata Service` commits: chunk + version rows and a `change_log` entry in the `Metadata DB` (the source of truth for sync).
+2. **Fan-out notify:** after commit, `Metadata Service` does `PUBLISH user:7` on `Redis pub/sub`; the `Notification Service` node holding that user's long-poll/WebSocket wakes up and tells the client there's a change.
+3. **Sync (read):** the other device calls `GET /changes?cursor=` → `Metadata Service` returns the `change_log` entries after that cursor, then the client pulls the changed chunks from `S3`. Even if the notify is missed, the cursor catches everything.
+4. **Permission check:** on every request `Metadata Service` first checks the ACL parent-chain in `Redis cache`, and on a miss walks it from the `Metadata DB` and caches it.
+
+**What lives where:**
+- **S3 block storage:** the actual file chunks / blobs (content-addressed by hash).
+- **Metadata DB (sharded SQL):** file tree, chunk rows, `file_versions`, `shares` ACL, and the `change_log` — the source of truth.
+- **change_log:** per-user ordered changes (the cursor rides on this), the outbox for sync.
+- **Redis:** pub/sub channels (wake-up) + cache (ACL parent chain, hot folder listings).
+
 ## Step 7: Main flow: file edit and sync to another device
 
 ```mermaid
