@@ -16,14 +16,6 @@ time: 38
 - `interrupt()` ka exact timeline: pause → human → resume, aur node dobara kyun chalta hai.
 - Haath se ek tool-calling agent graph banana, `ToolNode` aur `tools_condition` ke saath.
 
-## Video: poora LangGraph ek baar me
-
-Is page pe neeche har cheez ka pura code aur example hai. Pehle ye video dekho — ek hi baithak me poora LangGraph (state, nodes, edges, checkpointing, human-in-the-loop, tools) cover ho jaata hai; uske baad neeche ka code aur tezi se samajh aayega.
-
-```youtube
-https://www.youtube.com/watch?v=rV3HJ4LEZ7k
-```
-
 ## Pehle ye shabd samjho
 
 LLM naye ho? Pehle [How LLMs Work](14-how-llms-work.md) padho. Usme tokens, context window aur model text kaise banata hai, ye sab hai.

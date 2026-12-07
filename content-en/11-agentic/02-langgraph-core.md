@@ -16,14 +16,6 @@ In [Agent Foundations](01-agent-foundations.md) we wrote an agent as a plain `fo
 - The exact `interrupt()` timeline: pause → human → resume, and why the node runs again.
 - How to build a tool-calling agent graph by hand, with `ToolNode` and `tools_condition`.
 
-## Video: all of LangGraph in one go
-
-The full reference with code and examples is below. Watch this first — it covers all of LangGraph (state, nodes, edges, checkpointing, human-in-the-loop, tools) in one sitting, so the code below reads much faster afterwards.
-
-```youtube
-https://www.youtube.com/watch?v=rV3HJ4LEZ7k
-```
-
 ## Words you need first
 
 New to LLMs? Read [How LLMs Work](14-how-llms-work.md) first. It explains tokens, context windows and how a model generates text.

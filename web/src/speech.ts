@@ -2,8 +2,20 @@
 // (code blocks, mermaid, tables and markdown symbols removed), split into short sentence-sized chunks, and
 // spoken one after another — short utterances dodge Chrome's ~15s cut-off and let play/pause/stop work.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toDevanagari } from './translit'
 
 export const canSpeak = () => typeof window !== 'undefined' && 'speechSynthesis' in window
+
+const allVoices = () => (canSpeak() ? window.speechSynthesis.getVoices() : [])
+const hasHindiVoice = () => allVoices().some((v) => v.lang.toLowerCase().startsWith('hi'))
+function findVoice(prefs: string[]): SpeechSynthesisVoice | undefined {
+  const vs = allVoices()
+  for (const p of prefs) {
+    const v = vs.find((x) => x.lang.toLowerCase().startsWith(p))
+    if (v) return v
+  }
+  return vs[0]
+}
 
 /** Markdown → speakable prose: drop code/diagrams/tables/images, keep link and inline-code text. */
 export function articleToSpeech(md: string): string {
@@ -34,24 +46,14 @@ function chunk(text: string): string[] {
   return out
 }
 
-function pickVoice(lang: 'hi' | 'en'): SpeechSynthesisVoice | undefined {
-  const voices = window.speechSynthesis.getVoices()
-  const prefs = lang === 'hi' ? ['hi-in', 'hi', 'en-in', 'en'] : ['en-in', 'en-gb', 'en-us', 'en']
-  for (const p of prefs) {
-    const v = voices.find((x) => x.lang.toLowerCase().startsWith(p))
-    if (v) return v
-  }
-  return voices[0]
-}
-
 type SpeechState = 'idle' | 'playing' | 'paused'
 
-/** Read-aloud controller for one article. */
+/** Read-aloud controller for one article (or one section). */
 export function useReadAloud() {
   const [state, setState] = useState<SpeechState>('idle')
   const chunks = useRef<string[]>([])
   const idx = useRef(0)
-  const lang = useRef<'hi' | 'en'>('en')
+  const prefs = useRef<string[]>(['en-us', 'en-gb', 'en-in', 'en'])
   const stopped = useRef(false)
   const keepAlive = useRef<number | undefined>(undefined)
 
@@ -67,9 +69,9 @@ export function useReadAloud() {
       return
     }
     const u = new SpeechSynthesisUtterance(chunks.current[idx.current])
-    const v = pickVoice(lang.current)
+    const v = findVoice(prefs.current)
     if (v) u.voice = v
-    u.lang = lang.current === 'hi' ? 'hi-IN' : v?.lang ?? 'en-US'
+    u.lang = v?.lang ?? 'en-US'
     u.onend = () => {
       idx.current += 1
       sayNext()
@@ -86,9 +88,13 @@ export function useReadAloud() {
       if (!canSpeak()) return
       window.speechSynthesis.cancel()
       stopped.current = false
-      chunks.current = chunk(articleToSpeech(md))
+      const clean = articleToSpeech(md)
+      // Hinglish: if a Hindi voice exists, transliterate to Devanagari and speak it in Hindi so it sounds
+      // Hindi. Otherwise fall back to the Roman text read by an Indian-English voice.
+      const useHindi = l === 'hi' && hasHindiVoice()
+      chunks.current = chunk(useHindi ? toDevanagari(clean) : clean)
+      prefs.current = useHindi ? ['hi-in', 'hi'] : l === 'hi' ? ['en-in', 'en-gb', 'en-us', 'en'] : ['en-us', 'en-gb', 'en-in', 'en']
       idx.current = 0
-      lang.current = l
       if (!chunks.current.length) return
       setState('playing')
       // Chrome can silently stall mid-article; a periodic resume keeps the engine alive

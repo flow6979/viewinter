@@ -218,6 +218,12 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .listen-ctrl { display: inline-flex; align-items: center; gap: 6px; }
 .listen-stop { padding: 6px 10px; }
 .listen-stop:hover { border-color: var(--danger); color: var(--danger); }
+/* Per-section listen button, injected into each section heading */
+.sec-listen { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: 10px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; vertical-align: middle; flex: none; font-size: 0.62rem; line-height: 1; }
+.sec-listen::before { content: '\25B6'; }
+.sec-listen:hover { color: var(--accent); border-color: var(--accent); }
+.sec-listen.on { color: var(--ai); border-color: var(--ai); }
+.sec-listen.on::before { content: '\275A\275A'; }
 .mode-row .listen-btn, .mode-row .listen-ctrl { margin-left: auto; }
 
 /* ---- Spaced-repetition review ------------------------------------------------------------------ */
