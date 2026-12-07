@@ -16,6 +16,28 @@ In [Agent Foundations](01-agent-foundations.md) we wrote an agent as a plain `fo
 - The exact `interrupt()` timeline: pause → human → resume, and why the node runs again.
 - How to build a tool-calling agent graph by hand, with `ToolNode` and `tools_condition`.
 
+## Guided walkthrough (read it like an explainer)
+
+The full reference is below. Read this walkthrough first — like someone screen-sharing and teaching all of LangGraph in one pass, scene by scene. Each scene is one idea; the full code for it is in the section of the same name further down.
+
+**Scene 1 — The pain: why a plain loop isn't enough.** An agent is basically this: ask the LLM "what next?", it either asks to run a tool or gives a final answer, and you loop. For a small demo, `while True` is fine. But a real app needs: **resume from where it crashed**, a **human approval** at some step, and a **trace** of "why it decided that". You'd hand-write all of that in a plain loop; LangGraph gives it built-in. So we turn the loop into a **graph**.
+
+**Scene 2 — Mental model: just 4 things.** (1) **State** = one shared dict that travels through the whole run. (2) **Nodes** = units of work; each reads the state and adds its change. (3) **Edges** = the routes; fixed ("B after A") or conditional ("small refund → auto-approve, else human"). (4) **Checkpoint** = an auto-saved copy of the state after every step. That's it — a graph is nodes + edges moving one state forward, saved at each step.
+
+**Scene 3 — How state changes (reducers).** State is a `TypedDict`. By default a new value **overwrites** the old one. But for fields like `messages` you want to **append** — so you put a **reducer** (`add_messages`) on that field, which merges the new list into the old. That's what "the state changes after every node" means: each node returns a small dict, and the reducer merges it in.
+
+**Scene 4 — Nodes and edges, via the Swiggy refund.** A refund request arrives. The `classify` node figures out the amount; then a **conditional edge** routes it — small refund → `auto_approve`, large → `human_review`. Each node just does its bit and writes the result into state; the graph wires them up. Routing logic lives in one place, clean.
+
+**Scene 5 — Run it: compile → invoke/stream.** After defining the graph, `.compile(checkpointer=...)`. `.invoke(input, config)` runs it fully and returns the final state; `.stream(...)` emits each step's update live (like a "typing…" UI). `config` carries the `thread_id` — the id of this run/conversation.
+
+**Scene 6 — Checkpointing = save game.** The `checkpointer` writes the state after every step to memory/SQLite/Postgres, under the `thread_id`. Crash? Call `invoke` again with the same `thread_id` and the run continues **from where it stopped**, not from the start. In production, this is the biggest win.
+
+**Scene 7 — Human-in-the-loop (`interrupt`).** Inside the `human_review` node you call `interrupt(payload)`. At that moment the whole run **pauses** and the state is saved. When the human replies (`Command(resume=...)`), that node **runs again from the top** — so keep anything before the interrupt side-effect-free. Timeline: run → pause at interrupt → (hours/days later) human → resume.
+
+**Scene 8 — Tools: `ToolNode` + `tools_condition`.** The real agent loop: the model either returns text or asks for tool calls. `tools_condition` (a conditional edge) checks — did the model ask for a tool? Then go to `ToolNode` (it runs the tools and puts the results into `messages`), then back to the model; if not, finish. That's the core "agent" loop, written as a graph.
+
+**Scene 9 — Put it together.** Graph = state + nodes + edges. The checkpointer gives resume, `interrupt` gives the human pause, `ToolNode` + `tools_condition` give the tool loop. These same 4 pieces recur in every LangGraph agent. Now run each section below with its "state after every node" print — the concept is clear, the code just writes it down.
+
 ## Words you need first
 
 New to LLMs? Read [How LLMs Work](14-how-llms-work.md) first. It explains tokens, context windows and how a model generates text.

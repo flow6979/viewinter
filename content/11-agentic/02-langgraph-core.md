@@ -16,6 +16,28 @@ time: 38
 - `interrupt()` ka exact timeline: pause → human → resume, aur node dobara kyun chalta hai.
 - Haath se ek tool-calling agent graph banana, `ToolNode` aur `tools_condition` ke saath.
 
+## Guided walkthrough (ek explainer ki tarah padho)
+
+Neeche poora reference hai. Pehle ye walkthrough padho — jaise koi screen share karke, scene-by-scene, poora LangGraph ek baar me samjha raha ho. Har scene ek idea hai; uska pura code neeche usi naam ke section me milega.
+
+**Scene 1 — Dard: plain loop kyun kam padta hai.** Agent basically itna hi hai: LLM se poocho "ab kya karun", wo ya to koi tool chalane ko kehta hai ya final jawab deta hai; tum loop me chalate raho. Chhote demo me `while True` kaafi hai. Par asli app me chahiye — beech me crash ho to **wahin se resume**, kisi step pe **human approval**, aur baad me "ye decision kyun liya" ka **trace**. Ye sab plain loop me haath se likhna padta hai; LangGraph inhe built-in deta hai. Isliye loop ko ek **graph** bana dete hain.
+
+**Scene 2 — Mental model: sirf 4 cheezein.** (1) **State** = ek shared dict jo poore run me ghoomta hai. (2) **Nodes** = kaam ke dibbe; har node state padhta hai aur usme apna change jodta hai. (3) **Edges** = raaste; fixed ("A ke baad B") ya conditional ("chhota refund → auto-approve, warna human"). (4) **Checkpoint** = har step ke baad state ki auto-saved copy. Bas itna — graph = nodes + edges jo ek state ko aage badhate hain, aur har step save hota hai.
+
+**Scene 3 — State kaise badalti hai (reducers).** State ek `TypedDict` hai. Default me naya value purane ko **overwrite** karta hai. Par `messages` jaise fields me tum **append** chahte ho — isliye us field pe ek **reducer** (`add_messages`) lagta hai jo nayi list ko purani me jod deta hai. "State har node ke baad badalti hai" ka matlab yahi: har node ek chhota dict return karta hai, reducer use merge kar deta hai.
+
+**Scene 4 — Nodes aur edges, Swiggy refund se.** Refund request aata hai. `classify` node amount nikalta hai; phir ek **conditional edge** route karta hai — chhota refund → `auto_approve`, bada → `human_review`. Har node sirf apna kaam karke result state me daalta hai; graph bas inhe jodta hai. Routing logic ek jagah, saaf.
+
+**Scene 5 — Chalao: compile → invoke/stream.** Graph define karne ke baad `.compile(checkpointer=...)`. `.invoke(input, config)` poora chala ke final state deta hai; `.stream(...)` har step ka update live deta hai (UI me "typing…" jaisa). `config` me `thread_id` jaata hai — yahi is run/conversation ki id hai.
+
+**Scene 6 — Checkpointing = save game.** `checkpointer` har step ke baad state ko memory/SQLite/Postgres me `thread_id` ke neeche likhta hai. Crash? Usi `thread_id` se dobara `invoke` karo — run **wahin se** aage chalta hai, shuru se nahi. Production me yahi sabse bada farq hai.
+
+**Scene 7 — Human-in-the-loop (`interrupt`).** `human_review` node ke andar `interrupt(payload)` call hoti hai. Us pal poora run **ruk jata hai** aur state save ho jati hai. Human jawab bhejta hai (`Command(resume=...)`), to wahi node **dobara shuru** hota hai — isliye interrupt se pehle ka kaam side-effect-free rakho. Timeline: run → interrupt pe pause → (ghante/din baad) human → resume.
+
+**Scene 8 — Tools: `ToolNode` + `tools_condition`.** Asli agent loop: model ya text deta hai ya tool calls maangta hai. `tools_condition` (conditional edge) check karta hai — model ne tool maanga? To `ToolNode` pe jao (wo tools chala ke results `messages` me daal deta hai), phir wapas model pe; nahi maanga to khatam. Yahi "agent" ka core loop hai, graph me likha hua.
+
+**Scene 9 — Sab jod do.** Graph = state + nodes + edges. Checkpointer resume deta hai, `interrupt` human-pause, `ToolNode` + `tools_condition` tool loop. Yehi 4 pieces har LangGraph agent me ghoom-phir ke aate hain. Ab neeche har ek ka pura code aur "state har node ke baad" print chalao — concept clear hai, code bas isi ko likha hua hai.
+
 ## Pehle ye shabd samjho
 
 LLM naye ho? Pehle [How LLMs Work](14-how-llms-work.md) padho. Usme tokens, context window aur model text kaise banata hai, ye sab hai.
