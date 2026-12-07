@@ -101,6 +101,25 @@ export const Markdown = memo(function Markdown({ text, showAllCode = false, bare
 function Fenced({ lang, code }: { lang?: string; code: string }) {
   const visible = useVisibleCode(lang)
   if (lang === 'mermaid') return <Mermaid code={code} />
+  if (lang === 'youtube') return <YouTube value={code.trim()} />
   if (!visible) return null
   return <CodeBlock lang={lang} code={code} />
+}
+
+/** ```youtube <id or url>``` → a responsive embedded player */
+function YouTube({ value }: { value: string }) {
+  const m = value.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([A-Za-z0-9_-]{11})/) ?? value.match(/^([A-Za-z0-9_-]{11})$/)
+  const id = m?.[1]
+  if (!id) return null
+  return (
+    <div className="video-embed">
+      <iframe
+        src={`https://www.youtube-nocookie.com/embed/${id}`}
+        title="Video"
+        loading="lazy"
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+        allowFullScreen
+      />
+    </div>
+  )
 }
