@@ -67,9 +67,24 @@ The numbers matter less for volume, more for *shape* — why we pre-aggregate an
 
 ```mermaid
 erDiagram
-  AD ||--o{ CLICK_EVENT : generates
-  AD ||--o{ AD_AGGREGATE : "rolls up"
-  CLICK_EVENT ||--o{ AD_AGGREGATE : "counted in"
+  AD {
+    string ad_id PK
+    string campaign_id FK
+    string target_url
+  }
+  CLICK_EVENT {
+    string click_id PK
+    string ad_id FK
+    string country
+  }
+  AD_AGGREGATE {
+    string ad_id FK
+    datetime minute_bucket
+    int click_count
+  }
+  AD ||--o{ CLICK_EVENT : "generates (ad_id)"
+  AD ||--o{ AD_AGGREGATE : "rolls up (ad_id)"
+  CLICK_EVENT ||--o{ AD_AGGREGATE : "counted in (ad_id)"
 ```
 
 ## Step 5: APIs

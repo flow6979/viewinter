@@ -75,15 +75,47 @@ askedAt: [Meta, Amazon, Google, Microsoft, ShareChat]
 
 ```mermaid
 erDiagram
-  USER ||--o{ POST : posts
-  USER ||--o{ FOLLOW : follows
-  USER ||--o{ LIKE : makes
-  USER ||--o{ COMMENT : writes
-  USER ||--o{ STORY : posts
-  POST ||--o{ LIKE : has
-  POST ||--o{ COMMENT : has
-  USER ||--o{ FEED_ITEM : owns
-  POST ||--o{ FEED_ITEM : "appears in"
+  USER {
+    string id PK
+    string username
+  }
+  POST {
+    string id PK
+    string user_id FK
+    string caption
+  }
+  FOLLOW {
+    string follower_id FK
+    string followee_id FK
+  }
+  LIKE {
+    string post_id FK
+    string user_id FK
+  }
+  COMMENT {
+    string id PK
+    string post_id FK
+    string user_id FK
+    text text
+  }
+  STORY {
+    string id PK
+    string user_id FK
+    datetime expires_at
+  }
+  FEED_ITEM {
+    string user_id FK
+    string post_id FK
+  }
+  USER ||--o{ POST : "posts (user_id)"
+  USER ||--o{ FOLLOW : "follows (follower_id)"
+  USER ||--o{ LIKE : "makes (user_id)"
+  USER ||--o{ COMMENT : "writes (user_id)"
+  USER ||--o{ STORY : "posts (user_id)"
+  POST ||--o{ LIKE : "has (post_id)"
+  POST ||--o{ COMMENT : "has (post_id)"
+  USER ||--o{ FEED_ITEM : "owns (user_id)"
+  POST ||--o{ FEED_ITEM : "appears in (post_id)"
 ```
 
 ## Step 5: APIs

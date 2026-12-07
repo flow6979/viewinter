@@ -76,13 +76,54 @@ Twist: user-facing numbers chhote hain; asli load fleet ka cloud se baat karna h
 
 ```mermaid
 erDiagram
-  USER ||--o{ RESERVATION : makes
-  USER ||--o{ RIDE : takes
-  VEHICLE ||--o{ RESERVATION : "held in"
-  VEHICLE ||--o{ RIDE : "used in"
-  VEHICLE ||--o{ VEHICLE_LOCATION : reports
-  VEHICLE ||--o{ OPS_TASK : "targeted by"
-  ZONE ||--o{ RIDE : "ends in"
+  USER {
+    string id PK
+    string phone
+    string kyc_status
+  }
+  VEHICLE {
+    string id PK
+    string type
+    string status
+    int battery_pct
+  }
+  VEHICLE_LOCATION {
+    string id PK
+    string vehicle_id FK
+    float lat
+    float lng
+  }
+  RESERVATION {
+    string id PK
+    string user_id FK
+    string vehicle_id FK
+    datetime expires_at
+  }
+  RIDE {
+    string id PK
+    string user_id FK
+    string vehicle_id FK
+    string end_zone_id FK
+    float fare
+  }
+  ZONE {
+    string id PK
+    string type
+    string city
+  }
+  OPS_TASK {
+    string id PK
+    string vehicle_id FK
+    string type
+    string assignee
+  }
+  USER ||--o{ RESERVATION : "makes (user_id)"
+  USER ||--o{ RIDE : "takes (user_id)"
+  VEHICLE ||--o{ RESERVATION : "held in (vehicle_id)"
+  VEHICLE ||--o{ RIDE : "used in (vehicle_id)"
+  VEHICLE ||--o{ VEHICLE_LOCATION : "reports (vehicle_id)"
+  VEHICLE ||--o{ OPS_TASK : "targeted by (vehicle_id)"
+  ZONE ||--o{ RIDE : "ends in (end_zone_id)"
 ```
 
 ## Step 5: APIs

@@ -63,10 +63,36 @@ Out of scope: template-editor UI, A/B testing, provider internals.
 
 ```mermaid
 erDiagram
-  USER_PREFERENCE ||--o{ NOTIFICATION : gates
-  TEMPLATE ||--o{ NOTIFICATION : renders
-  NOTIFICATION ||--o{ DELIVERY_EVENT : produces
-  USER_PREFERENCE ||--o{ DEVICE_TOKEN : owns
+  USER_PREFERENCE {
+    string user_id PK
+    string channel
+    bool enabled
+  }
+  TEMPLATE {
+    string id PK
+    string channel
+    string locale
+  }
+  NOTIFICATION {
+    string id PK
+    string user_id FK
+    string template_id FK
+    string status
+  }
+  DEVICE_TOKEN {
+    string user_id FK
+    string platform
+    string token
+  }
+  DELIVERY_EVENT {
+    string notification_id FK
+    string status
+    datetime timestamp
+  }
+  USER_PREFERENCE ||--o{ NOTIFICATION : "gates (user_id)"
+  TEMPLATE ||--o{ NOTIFICATION : "renders (template_id)"
+  NOTIFICATION ||--o{ DELIVERY_EVENT : "produces (notification_id)"
+  USER_PREFERENCE ||--o{ DEVICE_TOKEN : "owns (user_id)"
 ```
 
 ## Step 5: APIs

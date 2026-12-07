@@ -74,11 +74,34 @@ Two numbers dominate — message write rate and connection count:
 
 ```mermaid
 erDiagram
+  USER {
+    string id PK
+    string phone
+  }
+  CHAT {
+    string chat_id PK
+    string type
+  }
+  MESSAGE {
+    string message_id PK
+    string chat_id FK
+    string sender_id FK
+    datetime created_at
+  }
+  RECEIPT {
+    string chat_id FK
+    string user_id FK
+    int last_read_seq
+  }
+  SESSION {
+    string user_id FK
+    string conn_server_id
+  }
   USER }o--o{ CHAT : "member of"
-  CHAT ||--o{ MESSAGE : contains
-  USER ||--o{ MESSAGE : sends
-  CHAT ||--o{ RECEIPT : tracks
-  USER ||--o{ SESSION : has
+  CHAT ||--o{ MESSAGE : "contains (chat_id)"
+  USER ||--o{ MESSAGE : "sends (sender_id)"
+  CHAT ||--o{ RECEIPT : "tracks (chat_id)"
+  USER ||--o{ SESSION : "has (user_id)"
 ```
 
 ## Step 5: APIs

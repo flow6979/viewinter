@@ -70,10 +70,37 @@ askedAt: [OpenAI, Anthropic, Google, Microsoft, Meta, Amazon]
 
 ```mermaid
 erDiagram
-  USER ||--o{ CONVERSATION : owns
-  CONVERSATION ||--o{ MESSAGE : contains
-  USER ||--o{ DOCUMENT_CHUNK : uploads
-  USER ||--o{ USAGE_RECORD : accrues
+  USER {
+    string id PK
+    string tier
+  }
+  CONVERSATION {
+    string id PK
+    string user_id FK
+    string title
+  }
+  MESSAGE {
+    string message_id PK
+    string conversation_id FK
+    string role
+    text content
+  }
+  DOCUMENT_CHUNK {
+    string id PK
+    string user_id FK
+    string doc_id
+    text text
+  }
+  USAGE_RECORD {
+    string id PK
+    string user_id FK
+    string model
+    float cost
+  }
+  USER ||--o{ CONVERSATION : "owns (user_id)"
+  CONVERSATION ||--o{ MESSAGE : "contains (conversation_id)"
+  USER ||--o{ DOCUMENT_CHUNK : "uploads (user_id)"
+  USER ||--o{ USAGE_RECORD : "accrues (user_id)"
 ```
 
 ## Step 5: APIs

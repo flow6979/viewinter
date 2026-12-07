@@ -74,12 +74,49 @@ askedAt: [Stripe, Amazon, Razorpay, PhonePe, Paytm, Uber]
 
 ```mermaid
 erDiagram
-  MERCHANT ||--o{ PAYMENT_INTENT : creates
-  PAYMENT_INTENT ||--o{ PAYMENT_ATTEMPT : has
-  PAYMENT_INTENT ||--o{ REFUND : refunds
-  PAYMENT_ATTEMPT ||--o{ LEDGER_ENTRY : posts
-  ACCOUNT ||--o{ LEDGER_ENTRY : holds
-  MERCHANT ||--o{ IDEMPOTENCY_RECORD : keys
+  MERCHANT {
+    string id PK
+    string webhook_url
+  }
+  PAYMENT_INTENT {
+    string id PK
+    string merchant_id FK
+    int amount
+    string status
+  }
+  PAYMENT_ATTEMPT {
+    string id PK
+    string intent_id FK
+    string psp_reference
+    string status
+  }
+  REFUND {
+    string id PK
+    string intent_id FK
+    int amount
+    string status
+  }
+  ACCOUNT {
+    string account_id PK
+    string type
+  }
+  LEDGER_ENTRY {
+    string id PK
+    string txn_id FK
+    string account_id FK
+    int amount
+  }
+  IDEMPOTENCY_RECORD {
+    string key PK
+    string merchant_id FK
+    string request_hash
+  }
+  MERCHANT ||--o{ PAYMENT_INTENT : "creates (merchant_id)"
+  PAYMENT_INTENT ||--o{ PAYMENT_ATTEMPT : "has (intent_id)"
+  PAYMENT_INTENT ||--o{ REFUND : "refunds (intent_id)"
+  PAYMENT_ATTEMPT ||--o{ LEDGER_ENTRY : "posts (txn_id)"
+  ACCOUNT ||--o{ LEDGER_ENTRY : "holds (account_id)"
+  MERCHANT ||--o{ IDEMPOTENCY_RECORD : "keys (merchant_id)"
 ```
 
 ## Step 5: APIs

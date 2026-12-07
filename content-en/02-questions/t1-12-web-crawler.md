@@ -71,10 +71,31 @@ askedAt: [Google, Amazon, Microsoft, Meta, Atlassian]
 
 ```mermaid
 erDiagram
-  DOMAIN ||--o{ URL_RECORD : contains
-  DOMAIN ||--o{ FRONTIER_ITEM : schedules
-  URL_RECORD ||--|| FRONTIER_ITEM : enqueues
-  URL_RECORD ||--|| PAGE : stores
+  DOMAIN {
+    string domain PK
+    string robots_rules
+    int crawl_delay
+  }
+  URL_RECORD {
+    string url_hash PK
+    string domain FK
+    string status
+    int depth
+  }
+  FRONTIER_ITEM {
+    string url_hash FK
+    string domain FK
+    int priority
+  }
+  PAGE {
+    string url_hash FK
+    string s3_path
+    string content_hash
+  }
+  DOMAIN ||--o{ URL_RECORD : "contains (domain)"
+  DOMAIN ||--o{ FRONTIER_ITEM : "schedules (domain)"
+  URL_RECORD ||--|| FRONTIER_ITEM : "enqueues (url_hash)"
+  URL_RECORD ||--|| PAGE : "stores (url_hash)"
 ```
 
 ## Step 5: APIs

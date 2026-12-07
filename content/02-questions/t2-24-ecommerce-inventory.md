@@ -73,13 +73,51 @@ Reads bade par aasan; writes chhote par mushkil — yahi split poora design hai.
 
 ```mermaid
 erDiagram
-  PRODUCT ||--o{ INVENTORY : "stocked as"
-  WAREHOUSE ||--o{ INVENTORY : holds
-  INVENTORY ||--o{ RESERVATION : backs
-  ORDER ||--o{ RESERVATION : triggers
-  USER ||--o{ ORDER : places
-  USER ||--|| CART : owns
-  ORDER ||--o{ SHIPMENT : "fulfilled by"
+  PRODUCT {
+    string sku_id PK
+    string seller_id FK
+    float price
+  }
+  WAREHOUSE {
+    string id PK
+    string name
+  }
+  INVENTORY {
+    string sku_id FK
+    string warehouse_id FK
+    int reserved
+  }
+  RESERVATION {
+    string id PK
+    string order_id FK
+    string sku_id FK
+    string status
+  }
+  ORDER {
+    string id PK
+    string user_id FK
+    string status
+  }
+  USER {
+    string id PK
+    string name
+  }
+  CART {
+    string user_id PK
+    string items
+  }
+  SHIPMENT {
+    string id PK
+    string order_id FK
+    string status
+  }
+  PRODUCT ||--o{ INVENTORY : "stocked as (sku_id)"
+  WAREHOUSE ||--o{ INVENTORY : "holds (warehouse_id)"
+  INVENTORY ||--o{ RESERVATION : "backs (sku_id)"
+  ORDER ||--o{ RESERVATION : "triggers (order_id)"
+  USER ||--o{ ORDER : "places (user_id)"
+  USER ||--|| CART : "owns (user_id)"
+  ORDER ||--o{ SHIPMENT : "fulfilled by (order_id)"
 ```
 
 `available = total - reserved`, alag column nahi.

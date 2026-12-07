@@ -71,10 +71,34 @@ Har number tabhi tak jab tak wo koi decision force na kare:
 
 ```mermaid
 erDiagram
-  DRIVER ||--|| DRIVER_LOCATION : reports
-  RIDER ||--o{ RIDE : requests
-  DRIVER ||--o{ RIDE : serves
-  RIDER ||--o{ FARE_ESTIMATE : requests
+  RIDER {
+    string id PK
+    string name
+  }
+  DRIVER {
+    string id PK
+    string status
+  }
+  DRIVER_LOCATION {
+    string driver_id FK
+    float lat
+    float lng
+  }
+  RIDE {
+    string id PK
+    string rider_id FK
+    string driver_id FK
+    string status
+  }
+  FARE_ESTIMATE {
+    string id PK
+    string rider_id FK
+    float price
+  }
+  DRIVER ||--|| DRIVER_LOCATION : "reports (driver_id)"
+  RIDER ||--o{ RIDE : "requests (rider_id)"
+  DRIVER ||--o{ RIDE : "serves (driver_id)"
+  RIDER ||--o{ FARE_ESTIMATE : "requests (rider_id)"
 ```
 
 ## Step 5: APIs

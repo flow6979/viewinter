@@ -70,10 +70,29 @@ Find the one number that breaks the obvious design — here it's the celebrity:
 
 ```mermaid
 erDiagram
-  USER ||--o{ POST : authors
-  USER ||--o{ FOLLOW : follows
-  USER ||--o{ FEED_ENTRY : has
-  POST ||--o{ FEED_ENTRY : "fans out to"
+  USER {
+    string id PK
+    bool is_celebrity
+  }
+  POST {
+    string post_id PK
+    string author_id FK
+    datetime created_at
+  }
+  FOLLOW {
+    string follower_id FK
+    string followee_id FK
+    datetime created_at
+  }
+  FEED_ENTRY {
+    string user_id FK
+    string post_id FK
+    datetime created_at
+  }
+  USER ||--o{ POST : "authors (author_id)"
+  USER ||--o{ FOLLOW : "follows (follower_id)"
+  USER ||--o{ FEED_ENTRY : "has (user_id)"
+  POST ||--o{ FEED_ENTRY : "fans out to (post_id)"
 ```
 
 ## Step 5: APIs

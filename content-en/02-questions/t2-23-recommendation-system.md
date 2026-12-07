@@ -70,12 +70,40 @@ askedAt: [Netflix, Spotify, Google, Meta, Amazon, Flipkart]
 
 ```mermaid
 erDiagram
-  USER ||--o{ EVENT : generates
-  ITEM ||--o{ EVENT : "appears in"
-  USER ||--o| RECOMMENDATION_LIST : receives
-  ITEM ||--o| EMBEDDING : has
-  USER ||--o| EMBEDDING : has
-  EXPERIMENT ||--o{ USER : "assigned to"
+  USER {
+    string id PK
+    string country
+  }
+  ITEM {
+    string id PK
+    string creator_id FK
+    string title
+  }
+  EVENT {
+    string id PK
+    string user_id FK
+    string item_id FK
+    string type
+  }
+  EMBEDDING {
+    string entity_id PK
+    string model_version
+  }
+  RECOMMENDATION_LIST {
+    string user_id PK
+    string model_version
+    datetime generated_at
+  }
+  EXPERIMENT {
+    string id PK
+    string variants
+  }
+  USER ||--o{ EVENT : "generates (user_id)"
+  ITEM ||--o{ EVENT : "appears in (item_id)"
+  USER ||--o| RECOMMENDATION_LIST : "receives (user_id)"
+  ITEM ||--o| EMBEDDING : "has (entity_id)"
+  USER ||--o| EMBEDDING : "has (entity_id)"
+  EXPERIMENT ||--o{ USER : "assigned to (experiment_id)"
 ```
 
 ## Step 5: APIs

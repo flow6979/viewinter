@@ -71,10 +71,35 @@ Each number only until it forces a decision:
 
 ```mermaid
 erDiagram
-  EVENT ||--o{ SHOW : has
-  VENUE ||--o{ SHOW : hosts
-  SHOW ||--o{ SEAT : contains
-  SHOW ||--o{ BOOKING : for
+  EVENT {
+    string id PK
+    string name
+  }
+  VENUE {
+    string id PK
+    string city
+  }
+  SHOW {
+    string id PK
+    string event_id FK
+    string venue_id FK
+    datetime start_time
+  }
+  SEAT {
+    string show_id FK
+    string seat_id
+    string status
+  }
+  BOOKING {
+    string id PK
+    string user_id FK
+    string show_id FK
+    string status
+  }
+  EVENT ||--o{ SHOW : "has (event_id)"
+  VENUE ||--o{ SHOW : "hosts (venue_id)"
+  SHOW ||--o{ SEAT : "contains (show_id)"
+  SHOW ||--o{ BOOKING : "booked in (show_id)"
   BOOKING }o--o{ SEAT : locks
 ```
 

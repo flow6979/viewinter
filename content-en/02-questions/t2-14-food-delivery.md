@@ -71,12 +71,37 @@ Each flow has a different load — that difference is the whole point:
 
 ```mermaid
 erDiagram
-  RESTAURANT ||--o{ MENU_ITEM : lists
-  RESTAURANT ||--o{ ORDER : receives
-  USER ||--o{ ORDER : places
-  USER ||--|| CART : has
-  CART ||--o{ MENU_ITEM : contains
-  DELIVERY_PARTNER ||--o{ ORDER : delivers
+  RESTAURANT {
+    string id PK
+    string name
+    string geohash
+  }
+  MENU_ITEM {
+    string id PK
+    string restaurant_id FK
+    float price
+  }
+  CART {
+    string user_id FK
+    string restaurant_id FK
+  }
+  ORDER {
+    string id PK
+    string user_id FK
+    string restaurant_id FK
+    string partner_id FK
+    string status
+  }
+  DELIVERY_PARTNER {
+    string id PK
+    string status
+  }
+  RESTAURANT ||--o{ MENU_ITEM : "lists (restaurant_id)"
+  RESTAURANT ||--o{ ORDER : "receives (restaurant_id)"
+  USER ||--o{ ORDER : "places (user_id)"
+  USER ||--|| CART : "has (user_id)"
+  CART ||--o{ MENU_ITEM : "contains (restaurant_id)"
+  DELIVERY_PARTNER ||--o{ ORDER : "delivers (partner_id)"
 ```
 
 ## Step 5: APIs

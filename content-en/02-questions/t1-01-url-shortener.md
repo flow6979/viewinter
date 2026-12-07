@@ -71,8 +71,22 @@ Each number → the decision it forces:
 
 ```mermaid
 erDiagram
-  USER ||--o{ URL_MAPPING : owns
-  URL_MAPPING ||--o{ CLICK_EVENT : generates
+  USER {
+    string id PK
+    string plan
+  }
+  URL_MAPPING {
+    string short_code PK
+    string user_id FK
+    datetime expires_at
+  }
+  CLICK_EVENT {
+    string id PK
+    string short_code FK
+    string country
+  }
+  USER ||--o{ URL_MAPPING : "owns (user_id)"
+  URL_MAPPING ||--o{ CLICK_EVENT : "generates (short_code)"
 ```
 
 ## Step 5: APIs

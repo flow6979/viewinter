@@ -71,14 +71,49 @@ askedAt: [Discord, Slack, Microsoft, Atlassian, Amazon, Meta]
 
 ```mermaid
 erDiagram
-  GUILD ||--o{ CHANNEL : contains
-  GUILD ||--o{ MEMBER : has
-  GUILD ||--o{ ROLE : defines
-  USER ||--o{ MEMBER : "joins as"
-  CHANNEL ||--o{ MESSAGE : holds
-  USER ||--o{ MESSAGE : authors
-  USER ||--o{ READSTATE : tracks
-  CHANNEL ||--o{ READSTATE : "tracked in"
+  USER {
+    string id PK
+    string name
+  }
+  GUILD {
+    string id PK
+    string owner_id FK
+    string name
+  }
+  CHANNEL {
+    string id PK
+    string guild_id FK
+    string type
+  }
+  MEMBER {
+    string guild_id FK
+    string user_id FK
+    datetime joined_at
+  }
+  ROLE {
+    string id PK
+    string guild_id FK
+    string permissions
+  }
+  MESSAGE {
+    string message_id PK
+    string channel_id FK
+    string author_id FK
+    text content
+  }
+  READSTATE {
+    string user_id FK
+    string channel_id FK
+    string last_read_message_id
+  }
+  GUILD ||--o{ CHANNEL : "contains (guild_id)"
+  GUILD ||--o{ MEMBER : "has (guild_id)"
+  GUILD ||--o{ ROLE : "defines (guild_id)"
+  USER ||--o{ MEMBER : "joins as (user_id)"
+  CHANNEL ||--o{ MESSAGE : "holds (channel_id)"
+  USER ||--o{ MESSAGE : "authors (author_id)"
+  USER ||--o{ READSTATE : "tracks (user_id)"
+  CHANNEL ||--o{ READSTATE : "tracked in (channel_id)"
 ```
 
 ## Step 5: APIs

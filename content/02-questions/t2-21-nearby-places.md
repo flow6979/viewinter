@@ -70,9 +70,28 @@ Sabse important clarification: data kitna static hai, aur Yelp-style (fixed busi
 
 ```mermaid
 erDiagram
-  BUSINESS ||--o{ REVIEW : has
-  USER ||--o{ REVIEW : writes
-  BUSINESS ||--|| GEOINDEX_ENTRY : indexes
+  BUSINESS {
+    string id PK
+    string name
+    string geohash
+  }
+  REVIEW {
+    string id PK
+    string business_id FK
+    string user_id FK
+    int rating
+  }
+  USER {
+    string id PK
+    string name
+  }
+  GEOINDEX_ENTRY {
+    string geohash PK
+    string business_id FK
+  }
+  BUSINESS ||--o{ REVIEW : "has (business_id)"
+  USER ||--o{ REVIEW : "writes (user_id)"
+  BUSINESS ||--|| GEOINDEX_ENTRY : "indexes (business_id)"
 ```
 
 ## Step 5: APIs

@@ -67,8 +67,23 @@ Har number → jo decision wo force karta hai:
 
 ```mermaid
 erDiagram
-  RULE ||--o{ BUCKET_STATE : governs
-  CLIENT ||--o{ BUCKET_STATE : maps
+  RULE {
+    string id PK
+    string key_type
+    int capacity
+  }
+  CLIENT {
+    string id PK
+    string type
+  }
+  BUCKET_STATE {
+    string key PK
+    string rule_id FK
+    string client_id FK
+    int tokens
+  }
+  RULE ||--o{ BUCKET_STATE : "governs (rule_id)"
+  CLIENT ||--o{ BUCKET_STATE : "maps (client_id)"
 ```
 
 ## Step 5: APIs

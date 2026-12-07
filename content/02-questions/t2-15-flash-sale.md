@@ -70,10 +70,31 @@ Demand har layer pe 10–100x ghat-ti hai — isiliye funnel kaam karta hai:
 
 ```mermaid
 erDiagram
-  SALE ||--|| INVENTORY : tracks
-  SALE ||--o{ RESERVATION : has
-  RESERVATION ||--|| ORDER : "converts to"
-  SALE ||--o{ ORDER : has
+  SALE {
+    string id PK
+    string product_id FK
+    int total_stock
+  }
+  INVENTORY {
+    string sale_id FK
+    int stock
+  }
+  RESERVATION {
+    string id PK
+    string sale_id FK
+    string user_id FK
+    string status
+  }
+  ORDER {
+    string id PK
+    string sale_id FK
+    string reservation_id FK
+    string status
+  }
+  SALE ||--|| INVENTORY : "tracks (sale_id)"
+  SALE ||--o{ RESERVATION : "has (sale_id)"
+  RESERVATION ||--|| ORDER : "converts to (reservation_id)"
+  SALE ||--o{ ORDER : "has (sale_id)"
 ```
 
 ## Step 5: APIs

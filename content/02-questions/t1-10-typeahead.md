@@ -70,10 +70,34 @@ askedAt: [Google, Amazon, Microsoft, Flipkart, LinkedIn]
 
 ```mermaid
 erDiagram
-  QUERY_LOG ||--o{ QUERY_STATS : aggregates
-  QUERY_STATS ||--o{ PREFIX_ENTRY : builds
-  BLOCKLIST ||--o{ PREFIX_ENTRY : filters
-  QUERY_LOG ||--o{ USER_HISTORY : feeds
+  QUERY_LOG {
+    string query_text PK
+    string user_id FK
+    datetime timestamp
+  }
+  QUERY_STATS {
+    string query_text PK
+    int count
+    datetime last_seen
+  }
+  PREFIX_ENTRY {
+    string prefix PK
+    string query_text FK
+    float score
+  }
+  BLOCKLIST {
+    string term PK
+    string pattern
+  }
+  USER_HISTORY {
+    string user_id PK
+    string query_text FK
+    datetime timestamp
+  }
+  QUERY_LOG ||--o{ QUERY_STATS : "aggregates (query_text)"
+  QUERY_STATS ||--o{ PREFIX_ENTRY : "builds (query_text)"
+  BLOCKLIST ||--o{ PREFIX_ENTRY : "filters (term)"
+  QUERY_LOG ||--o{ USER_HISTORY : "feeds (user_id)"
 ```
 
 ## Step 5: APIs

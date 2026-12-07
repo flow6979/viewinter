@@ -68,10 +68,29 @@ Ek "KV store" durable Dynamo-style database ya Redis-style cache ho sakta hai â€
 
 ```mermaid
 erDiagram
-  RING ||--o{ NODE : maps
-  NODE ||--o{ KEY_VALUE : stores
-  NODE ||--o{ HINT : holds
-  HINT }o--|| NODE : targets
+  RING {
+    string ring_id PK
+    string token_map
+  }
+  NODE {
+    string node_id PK
+    string ring_id FK
+    string status
+  }
+  KEY_VALUE {
+    string key PK
+    string node_id FK
+    string version
+  }
+  HINT {
+    string key PK
+    string node_id FK
+    string target_node FK
+  }
+  RING ||--o{ NODE : "maps (ring_id)"
+  NODE ||--o{ KEY_VALUE : "stores (node_id)"
+  NODE ||--o{ HINT : "holds (node_id)"
+  HINT }o--|| NODE : "targets (target_node)"
 ```
 
 ## Step 5: APIs

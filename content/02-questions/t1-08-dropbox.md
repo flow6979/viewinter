@@ -72,12 +72,42 @@ Har number tabhi tak jab tak wo koi decision force na kare:
 
 ```mermaid
 erDiagram
-  USER ||--o{ FILE : owns
-  USER ||--o{ DEVICE : has
-  FILE ||--o{ FILE_VERSION : has
-  FILE_VERSION }o--o{ CHUNK : references
-  FILE ||--o{ SHARE : grants
-  USER ||--o{ SHARE : receives
+  USER {
+    string id PK
+    string email
+  }
+  FILE {
+    string id PK
+    string owner_id FK
+    string parent_folder_id FK
+    string name
+  }
+  FILE_VERSION {
+    string file_id FK
+    int version
+    bigint size
+  }
+  CHUNK {
+    string hash PK
+    string s3_key
+    int ref_count
+  }
+  DEVICE {
+    string id PK
+    string user_id FK
+    string last_cursor
+  }
+  SHARE {
+    string file_id FK
+    string user_id FK
+    string role
+  }
+  USER ||--o{ FILE : "owns (owner_id)"
+  USER ||--o{ DEVICE : "has (user_id)"
+  FILE ||--o{ FILE_VERSION : "has (file_id)"
+  FILE_VERSION }o--o{ CHUNK : "references (hash)"
+  FILE ||--o{ SHARE : "grants (file_id)"
+  USER ||--o{ SHARE : "receives (user_id)"
 ```
 
 ## Step 5: APIs

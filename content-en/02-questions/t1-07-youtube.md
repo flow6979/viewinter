@@ -72,10 +72,34 @@ Each number only until it forces a decision:
 
 ```mermaid
 erDiagram
-  USER_CHANNEL ||--o{ VIDEO : uploads
-  VIDEO ||--o{ RENDITION : has
-  VIDEO ||--o{ UPLOAD : tracks
-  VIDEO ||--|| VIEW_COUNT : counts
+  USER_CHANNEL {
+    string id PK
+    string name
+  }
+  VIDEO {
+    string id PK
+    string channel_id FK
+    string title
+    string status
+  }
+  RENDITION {
+    string video_id FK
+    string resolution
+    string manifest_url
+  }
+  UPLOAD {
+    string upload_id PK
+    string video_id FK
+    int parts_done
+  }
+  VIEW_COUNT {
+    string video_id FK
+    bigint count
+  }
+  USER_CHANNEL ||--o{ VIDEO : "uploads (channel_id)"
+  VIDEO ||--o{ RENDITION : "has (video_id)"
+  VIDEO ||--o{ UPLOAD : "tracks (video_id)"
+  VIDEO ||--|| VIEW_COUNT : "counts (video_id)"
 ```
 
 ## Step 5: APIs

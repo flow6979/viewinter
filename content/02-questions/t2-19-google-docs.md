@@ -69,10 +69,35 @@ askedAt: [Google, Microsoft, Atlassian, Notion, Zoho]
 
 ```mermaid
 erDiagram
-  DOCUMENT ||--o{ OPERATION : has
-  DOCUMENT ||--o{ SNAPSHOT : has
-  DOCUMENT ||--o{ PERMISSION : grants
-  DOCUMENT ||--o{ PRESENCE : tracks
+  DOCUMENT {
+    string doc_id PK
+    string owner_id FK
+    int latest_snapshot_version
+  }
+  OPERATION {
+    string doc_id FK
+    int version
+    string op
+  }
+  SNAPSHOT {
+    string doc_id FK
+    int version
+    text content
+  }
+  PERMISSION {
+    string doc_id FK
+    string user_id FK
+    string role
+  }
+  PRESENCE {
+    string doc_id FK
+    string user_id FK
+    int cursor_pos
+  }
+  DOCUMENT ||--o{ OPERATION : "has (doc_id)"
+  DOCUMENT ||--o{ SNAPSHOT : "has (doc_id)"
+  DOCUMENT ||--o{ PERMISSION : "grants (doc_id)"
+  DOCUMENT ||--o{ PRESENCE : "tracks (doc_id)"
 ```
 
 ## Step 5: APIs

@@ -67,8 +67,23 @@ askedAt: [Amazon, Google, Microsoft, Atlassian, Razorpay, Uber]
 
 ```mermaid
 erDiagram
-  JOB ||--o{ EXECUTION : has
-  WORKER ||--o{ EXECUTION : runs
+  JOB {
+    string job_id PK
+    string type
+    string cron_expr
+  }
+  EXECUTION {
+    string exec_id PK
+    string job_id FK
+    string lease_owner FK
+    string status
+  }
+  WORKER {
+    string worker_id PK
+    int capacity
+  }
+  JOB ||--o{ EXECUTION : "has (job_id)"
+  WORKER ||--o{ EXECUTION : "runs (lease_owner)"
 ```
 
 ## Step 5: APIs

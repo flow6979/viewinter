@@ -69,9 +69,25 @@ Numbers us obvious assumption ko ulat dete hain ki memory ya storage mushkil his
 
 ```mermaid
 erDiagram
-  BOARD ||--o{ SCORE_EVENT : receives
-  BOARD ||--o{ USER_SCORE : holds
-  SCORE_EVENT ||--o{ USER_SCORE : updates
+  BOARD {
+    string id PK
+    string type
+    datetime end_at
+  }
+  SCORE_EVENT {
+    string event_id PK
+    string board_id FK
+    string user_id FK
+    int delta
+  }
+  USER_SCORE {
+    string board_id FK
+    string user_id FK
+    int score
+  }
+  BOARD ||--o{ SCORE_EVENT : "receives (board_id)"
+  BOARD ||--o{ USER_SCORE : "holds (board_id)"
+  SCORE_EVENT ||--o{ USER_SCORE : "updates (user_id)"
 ```
 
 ## Step 5: APIs

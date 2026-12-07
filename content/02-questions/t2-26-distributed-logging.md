@@ -74,12 +74,47 @@ Yahan lagbhag har number ek hi cheez ke baare me hai — storage cost — jo dec
 
 ```mermaid
 erDiagram
-  TENANT ||--o{ LOG_EVENT : emits
-  TENANT ||--o{ METRIC_POINT : emits
-  TENANT ||--o{ ALERT_RULE : defines
-  TENANT ||--o{ INDEX : owns
-  INDEX ||--o{ LOG_EVENT : stores
-  SPAN ||--o{ LOG_EVENT : correlates
+  TENANT {
+    string id PK
+    int daily_quota
+    int retention_days
+  }
+  INDEX {
+    string id PK
+    string tenant_id FK
+    string tier
+  }
+  LOG_EVENT {
+    string id PK
+    string tenant_id FK
+    string index_id FK
+    string trace_id FK
+    string level
+  }
+  METRIC_POINT {
+    string id PK
+    string tenant_id FK
+    string name
+    float value
+  }
+  ALERT_RULE {
+    string id PK
+    string tenant_id FK
+    string query
+    float threshold
+  }
+  SPAN {
+    string span_id PK
+    string trace_id FK
+    string service
+    int duration
+  }
+  TENANT ||--o{ LOG_EVENT : "emits (tenant_id)"
+  TENANT ||--o{ METRIC_POINT : "emits (tenant_id)"
+  TENANT ||--o{ ALERT_RULE : "defines (tenant_id)"
+  TENANT ||--o{ INDEX : "owns (tenant_id)"
+  INDEX ||--o{ LOG_EVENT : "stores (index_id)"
+  SPAN ||--o{ LOG_EVENT : "correlates (trace_id)"
 ```
 
 ## Step 5: APIs
