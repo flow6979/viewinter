@@ -212,37 +212,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return out
   }, [user])
 
-  // Highlights are small JSON (a few offsets + the quoted text), so they are stored as a plain
-  // `data` string per article — no compression, same local-or-Firestore split as notes.
+  // Highlights are small JSON (a few offsets + the quoted text), stored as a plain `data` string per article.
+  // A local copy is always kept so a highlight is never lost even if the cloud read/write fails (e.g. the
+  // Firestore rule for highlights isn't deployed); when logged in, the cloud copy syncs across devices.
   const loadHighlights = useCallback(
     async (slug: string): Promise<Highlight[]> => {
+      const local = readLocal<Highlight[]>(localHlKey(slug), [])
       if (user && db) {
-        const data = (await getDoc(doc(db, 'users', user.uid, 'highlights', slug))).data()?.data
         try {
-          return typeof data === 'string' ? (JSON.parse(data) as Highlight[]) : []
+          const data = (await getDoc(doc(db, 'users', user.uid, 'highlights', slug))).data()?.data
+          const cloud = typeof data === 'string' ? (JSON.parse(data) as Highlight[]) : []
+          // Fall back to the local copy if the cloud is empty or unreadable, so highlights survive
+          return cloud.length ? cloud : local
         } catch {
-          return []
+          return local
         }
       }
-      return readLocal<Highlight[]>(localHlKey(slug), [])
+      return local
     },
     [user],
   )
 
   const saveHighlights = useCallback(
     async (slug: string, list: Highlight[]) => {
-      if (user && db) {
-        const ref = doc(db, 'users', user.uid, 'highlights', slug)
-        if (list.length) await setDoc(ref, { data: JSON.stringify(list), updatedAt: serverTimestamp() })
-        else await deleteDoc(ref)
-      } else if (list.length) {
-        writeLocal(localHlKey(slug), list)
-      } else {
+      // Always write the local copy first, so a highlight is never lost even if the cloud write fails
+      if (list.length) writeLocal(localHlKey(slug), list)
+      else {
         try {
           localStorage.removeItem(localHlKey(slug))
         } catch {
           /* storage blocked */
         }
+      }
+      // When logged in, also sync to Firestore (cross-device). If it fails, the local copy above still holds.
+      if (user && db) {
+        const ref = doc(db, 'users', user.uid, 'highlights', slug)
+        if (list.length) await setDoc(ref, { data: JSON.stringify(list), updatedAt: serverTimestamp() })
+        else await deleteDoc(ref)
       }
     },
     [user],
