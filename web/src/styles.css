@@ -206,25 +206,8 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .rd-focus { margin: 12px 0 0; }
 @media (max-width: 560px) { .rd { grid-template-columns: 5.5rem 1fr auto; gap: 8px; } .rd-name { font-size: 0.82rem; } }
 
-/* ---- Sidebar due badge + listen (read aloud) --------------------------------------------------- */
+/* ---- Sidebar due badge ------------------------------------------------------------------------- */
 .side-due { margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 99px; text-align: center; font: 700 0.68rem var(--f-mono); color: var(--accent-ink); background: var(--ai); }
-.listen-btn, .listen-stop {
-  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 99px;
-  border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer;
-  font: 600 0.82rem var(--f-body);
-}
-.listen-btn:hover { border-color: var(--accent); color: var(--accent); }
-.listen-btn.on { border-color: var(--ai); color: var(--ai); background: color-mix(in srgb, var(--ai) 10%, transparent); }
-.listen-ctrl { display: inline-flex; align-items: center; gap: 6px; }
-.listen-stop { padding: 6px 10px; }
-.listen-stop:hover { border-color: var(--danger); color: var(--danger); }
-/* Per-section listen button, injected into each section heading */
-.sec-listen { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: 10px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; vertical-align: middle; flex: none; font-size: 0.62rem; line-height: 1; }
-.sec-listen::before { content: '\25B6'; }
-.sec-listen:hover { color: var(--accent); border-color: var(--accent); }
-.sec-listen.on { color: var(--ai); border-color: var(--ai); }
-.sec-listen.on::before { content: '\275A\275A'; }
-.mode-row .listen-btn, .mode-row .listen-ctrl { margin-left: auto; }
 
 /* ---- Spaced-repetition review ------------------------------------------------------------------ */
 .review-banner { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--ai) 45%, var(--line)); background: color-mix(in srgb, var(--ai) 9%, transparent); color: var(--ink); }
