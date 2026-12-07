@@ -305,7 +305,7 @@ body.resizing iframe, body.resizing .main { pointer-events: none; }
 .md-section-body > :first-child { margin-top: 0; }
 .md-section .star-mark { color: var(--accent); }
 .mermaid-box { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; overflow-x: auto; margin: 1em 0; text-align: center; }
-.mermaid-box svg { max-width: 100%; height: auto; }
+.mermaid-box svg { max-width: 100%; max-height: 460px; height: auto; }
 .mermaid-error { border: 1px dashed var(--warn); border-radius: 8px; padding: 10px; margin: 1em 0; }
 .mermaid-error p { color: var(--warn); margin: 0 0 6px; font-size: 0.85rem; }
 .mermaid-error pre { margin: 0; overflow-x: auto; font-size: 0.8rem; }
