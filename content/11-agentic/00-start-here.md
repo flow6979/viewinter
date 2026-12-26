@@ -101,6 +101,8 @@ flowchart LR
 | [Structured Outputs and Prompt Optimization](17-structured-outputs-prompting.md) | JSON schema, constrained decoding, DSPy |
 | [Multimodal and Voice Agents](18-multimodal-voice.md) | Vision-language models, voice pipelines, turn detection |
 | [Agent Frameworks and Tooling](19-agent-frameworks.md) | LangGraph, Claude Agent SDK, OpenAI Agents SDK, Pydantic AI, CrewAI, LlamaIndex |
+| [Deep Agents](33-deep-agents.md) | Lambe tasks ke liye ready harness: virtual files, subagents, summarization, aur Google ADK se comparison |
+| [AI Stack in 2026](34-ai-stack-2026.md) | Harnesses, MCP 2026-07-28, Agent Skills, managed runtimes, sandboxes, memory aur browser agents |
 
 ### Stage 6: interview practice
 
@@ -132,6 +134,8 @@ Sidebar me **Labs** bhi chalao. Interviewer pakad leta hai ki tumne khud kuch ba
 | Evals aur observability tools | [Evals for Agents](09-agent-evals.md), [AI Observability](10-agent-observability.md) |
 | Vision-language models, voice agents | [Multimodal and Voice Agents](18-multimodal-voice.md) |
 | Agent frameworks | [Agent Frameworks and Tooling](19-agent-frameworks.md) |
+| Deep agents aur harnesses, ADK me deep agent banana | [Deep Agents](33-deep-agents.md), [Google ADK](28-google-adk.md) |
+| 2026 ka stack: MCP 2026-07-28, Agent Skills, AgentCore jaise managed runtimes, sandboxes | [AI Stack in 2026](34-ai-stack-2026.md) |
 | Responsible AI, EU AI Act, audit logging | [LLM Security and Governance](20-llm-security-governance.md) |
 
 ## Checklist

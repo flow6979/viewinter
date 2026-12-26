@@ -47,6 +47,7 @@ flowchart LR
     FW --> CA["Claude Agent SDK"]
     FW --> OA["OpenAI Agents SDK"]
     FW --> PA["Pydantic AI, CrewAI, LlamaIndex"]
+    FW --> NEW["Deep Agents, Strands, Vercel AI SDK, Mastra"]
     FW --> OBS["Tracing and evals"]
     FW --> GW["Gateway to providers"]
     FW --> TL["Tools: MCP, vector DB"]
@@ -593,7 +594,7 @@ flowchart LR
 1. **AutoGen** (Microsoft Research): multi-agent conversations, for example an assistant agent and a code-executing agent talking in turns. Version 0.4 was a rewrite to an event-driven design.
 2. **AG2**: a community fork of the earlier AutoGen line, led by some of its original creators. Same conversational idea.
 3. Microsoft has since announced **Microsoft Agent Framework**, which brings AutoGen ideas and Semantic Kernel together. Mention it as the direction for new Microsoft-stack work.
-4. **Google ADK**: you define LLM agents plus workflow agents (sequential, parallel, loop) and deploy to Google Cloud. It works best with Gemini and supports the A2A protocol for agent-to-agent calls.
+4. **Google ADK**: you define LLM agents plus workflow agents (sequential, parallel, loop) and deploy to Google Cloud. It works best with Gemini and supports the A2A protocol for agent-to-agent calls. For long, deep-agent-style tasks, ADK's pieces (task-mode sub-agents, `EnvironmentToolset`, compaction) are on the [Google ADK](28-google-adk.md) page.
 
 | | AutoGen / AG2 | Google ADK |
 |---|---|---|
@@ -605,6 +606,36 @@ flowchart LR
 
 **Common mistake:**
 - Claiming deep experience with a framework you only read about. Interviewers ask one follow-up and it shows.
+
+## Deep Agents, Strands, Vercel AI SDK and Mastra
+
+**In one line:** Four more names to recognise in 2026: LangChain's Deep Agents (a ready-made harness for long tasks), AWS's Strands (a model-driven agent SDK plus Strands Harness), the Vercel AI SDK (the toolkit for TypeScript apps) and Mastra (agents, workflows, memory and evals in one TypeScript framework).
+
+**Deep dive:** [Deep Agents](33-deep-agents.md); the rest of the tour is in [AI Stack in 2026](34-ai-stack-2026.md).
+
+**Why it exists:** In 2026 interviewers also ask about "harnesses" (agents that come ready with files, subagents and context management), and these names come up in TypeScript and AWS teams. You need one line on what each is for.
+
+**Picture it:** LangGraph is an empty plot where you build the house yourself. Deep Agents is a furnished flat on that same plot: move in, then swap the furniture you don't like. On AWS, the Strands Agents SDK is the plot and Strands Harness is the furnished flat. The Vercel AI SDK and Mastra do the same job for TypeScript developers.
+
+**How it works, step by step:**
+
+1. **Deep Agents** (`deepagents` 0.7.x for Python, 1.18 for JS, December 2026): `create_deep_agent` builds a harness on LangGraph: virtual files (pluggable backends), subagents through the `task` tool, summarization, skills and `AGENTS.md` memory. The planning tool (`write_todos`) is opt-in since 0.7. Use it when you want a Claude Code style harness with any model.
+2. **AWS Strands Agents** (Python 1.71, TypeScript 1.30, December 2026): the model runs the loop; you provide tools and a prompt. **Strands Harness** (September 2026) is a ready agent with file, shell and web tools, MCP and Skills, and Bedrock AgentCore's harness defaults run on it.
+3. **Vercel AI SDK 7** (June 2026, 7.1.x in December): in TypeScript, `ToolLoopAgent` is the core agent class, with `WorkflowAgent` for durable runs, tool approvals and `HarnessAgent`. Very common in Next.js and full-stack teams.
+4. **Mastra** (1.0 in January 2026, 1.91 in December): a TypeScript framework that brings agents, workflows, memory and evals together.
+
+| | Deep Agents | Strands Agents | Vercel AI SDK 7 | Mastra |
+|---|---|---|---|---|
+| Language | Python, JS | Python, TypeScript | TypeScript | TypeScript |
+| Mental model | ready harness on LangGraph | model-driven loop, plus a ready Harness | tool-loop agent plus durable workflows | agents, workflows and memory in one place |
+| Best for | long research and coding tasks, any model | AWS and AgentCore shops | Next.js and full-stack apps | TypeScript backends |
+| Watch out | no Python 1.0 yet; file permissions do not apply to sandbox `execute` | strongest with AWS | TypeScript only | TypeScript only, very fast releases |
+
+**Interview tip:** "Deep Agents vs LangGraph?" Say: "LangGraph is the runtime where I build the graph myself. Deep Agents is a ready harness on top of it: files, subagents, summarization. For a long open-ended task I start with Deep Agents; for a fixed business flow, my own LangGraph graph."
+
+**Common mistake:**
+- Describing Deep Agents with the 2025 definition ("planning tool on by default"). Since 0.7, `write_todos` is opt-in.
+- Forcing a Python framework on a TypeScript team when the Vercel AI SDK or Mastra fits their stack.
 
 ## ⭐ The big comparison table
 
@@ -624,13 +655,14 @@ flowchart LR
 |---|---|---|---|---|---|---|---|
 | Raw loop | full | you build it | you build it | yours | none needed | lowest | 1–3 tools, learning, max transparency |
 | LangGraph | high, explicit graph | supervisor, subgraphs, handoffs | checkpointer, resume, time travel | typed state | very large (LangChain, LangSmith) | medium-high | long, branching, human-in-loop production flows |
+| Deep Agents | medium, the harness runs the loop | `task` subagents, async subagents | LangGraph checkpointer, Store backend | moderate | LangChain, LangSmith | low-medium | long research and coding tasks, any model |
 | Claude Agent SDK | medium, harness decides loop | subagents | sessions, compaction | moderate | MCP, Claude Code | low-medium | coding, file and shell agents on Claude |
 | OpenAI Agents SDK | medium | handoffs, agents as tools | sessions | moderate | OpenAI platform | low | OpenAI-centric triage and specialist bots |
 | Pydantic AI | medium-high | agent delegation, graphs | via integrations | strongest | growing | low-medium | typed outputs feeding other code |
 | CrewAI | low-medium | core feature (roles, crews) | limited, Flows add state | light | medium | low | role-based content and research pipelines |
 | LlamaIndex | medium | agent workflows | workflow state | moderate | large for data | medium | document-heavy RAG agents |
 | AutoGen / AG2 | low-medium | core feature (group chat) | limited | light | medium | medium | research and code-execution teams |
-| Google ADK | medium | workflow agents, A2A | sessions on Google Cloud | moderate | Google Cloud | medium | Gemini and Vertex AI shops |
+| Google ADK | medium | workflow agents, A2A | sessions on Google Cloud | moderate | Google Cloud | medium | Gemini and Google Cloud shops |
 
 **Interview tip:** When asked "which is best", say: "Best for what? If the hard part is control flow and durability, LangGraph. Typed outputs, Pydantic AI. Data, LlamaIndex. A coding agent, the Claude Agent SDK. A quick role-based pipeline, CrewAI."
 
@@ -700,7 +732,7 @@ flowchart LR
 |---|---|---|
 | LiteLLM | open-source Python SDK and proxy server; OpenAI-format API for many providers | self-hosted gateway with keys, budgets, fallbacks |
 | OpenRouter | hosted service: one key, many models, one bill | fast access to many models, prototypes |
-| Cloud gateways | AWS Bedrock, Azure AI Foundry, Google Vertex AI; also Cloudflare AI Gateway, Kong, Portkey | enterprise: data residency, IAM, existing cloud contracts |
+| Cloud gateways | AWS Bedrock, Microsoft Foundry, Gemini Enterprise Agent Platform; also Cloudflare AI Gateway, Kong, Portkey | enterprise: data residency, IAM, existing cloud contracts |
 
 Example: primary model times out at p99 (99th percentile latency) 12 seconds. The gateway rule is "after 8 seconds, fall back to a smaller model". Users now see at most ~9 seconds, and the cost report shows the fallback handled 3% of traffic.
 
@@ -795,7 +827,7 @@ flowchart TD
 
 1. Is it really an agent? If steps are fixed, a workflow or raw loop is enough.
 2. Check constraints: which model vendor, must data stay in-region, what does the team already know?
-3. Pick from the flow above.
+3. Pick from the flow above. Long open-ended task and you want a ready harness: Deep Agents (any model) or Claude Agent SDK (Claude). TypeScript team: Vercel AI SDK or Mastra. AWS shop: Strands and Bedrock AgentCore. Google Cloud: Google ADK.
 4. Add tracing (OTel-based) and an eval set from day one.
 5. Put a gateway in front if more than one team or provider is involved.
 
@@ -901,6 +933,9 @@ A: Build the same small task in it, run your eval set, read the traces, check ho
 - [LangChain](23-langchain.md)
 - [LlamaIndex](24-llamaindex.md)
 - [CrewAI](25-crewai.md)
+- [Google ADK](28-google-adk.md)
+- [Deep Agents](33-deep-agents.md)
+- [AI Stack in 2026](34-ai-stack-2026.md)
 
 ## Checklist
 
@@ -913,3 +948,4 @@ A: Build the same small task in it, run your eval set, read the traces, check ho
 - [ ] I can explain why teams put a gateway like LiteLLM in front of providers.
 - [ ] I can walk through my framework decision flow and say when not to use one.
 - [ ] I can explain how thin adapters, MCP tools and owned evals prevent lock-in.
+- [ ] I can describe Deep Agents, Strands, the Vercel AI SDK and Mastra in one line each and say when I would pick each.
