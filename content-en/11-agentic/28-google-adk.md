@@ -1,14 +1,14 @@
 ---
 title: Google ADK
 order: 28
-time: 42
+time: 47
 ---
 
 # Google ADK
 
-Google's Agent Development Kit (ADK) is an open-source, code-first framework for building agents in Python, TypeScript, Go and Java. It is tuned for Gemini and Google Cloud, but it can run other models too. Interviewers at Google Cloud shops and enterprises ask about it to see if you know how its pieces fit: agents, workflows, sessions, the Runner and events, and how you ship it.
+Google's Agent Development Kit (ADK) is an open-source, code-first framework for building agents in Python, TypeScript, Go, Java and Kotlin. It is tuned for Gemini and Google Cloud, but it can run other models too. Interviewers at Google Cloud shops and enterprises ask about it to see if you know how its pieces fit: agents, workflows, sessions, the Runner and events, and how you ship it.
 
-Written against `google-adk` 2.x for Python (2.0 went GA in May 2026; 2.14 is current at the time of writing). Where 1.x code differs, the page says so in one line.
+Written against `google-adk` 2.x for Python (2.0 went GA in May 2026; 2.17.1 is current in December 2026, and the 1.x line still gets releases, such as 1.40.0). Where 1.x code differs, the page says so in one line. The docs now live at [adk.dev](https://adk.dev) (previously google.github.io/adk-docs), samples live in the `google/adk-recipes` repo (previously `adk-samples`), and since April 2026 Google Cloud's agent platform is called **Gemini Enterprise Agent Platform** (previously Vertex AI), with **Agent Runtime** as its managed runtime (previously Agent Engine).
 
 **After this page you can answer:**
 - "What is the difference between an `LlmAgent` and a workflow agent in ADK?"
@@ -19,6 +19,7 @@ Written against `google-adk` 2.x for Python (2.0 went GA in May 2026; 2.14 is cu
 - "How do you use Claude or GPT models inside ADK?"
 - "What changed in ADK 2.0, and what breaks when you upgrade?"
 - "How do you evaluate and deploy an ADK agent on Google Cloud?"
+- "How do you build a long, deep-agent-style task in ADK, and how is it different from LangChain Deep Agents?"
 
 ## Words you need first
 
@@ -43,7 +44,7 @@ New to agents? Read [Agent Foundations](01-agent-foundations.md) first. For a sh
 
 ## Big picture
 
-You define agents (LLM-driven ones, plus fixed-order workflows) and give them tools. The `Runner` is the engine: it loads the session, runs the root agent, and every step produces an event. Events are saved by a session service and streamed to your app. Callbacks let you check each model and tool call. Around this sit dev tools (`adk web`, `adk run`), evaluation (`adk eval`) and deployment (Cloud Run or Agent Engine). This page follows that order, then builds one complete app.
+You define agents (LLM-driven ones, plus fixed-order workflows) and give them tools. The `Runner` is the engine: it loads the session, runs the root agent, and every step produces an event. Events are saved by a session service and streamed to your app. Callbacks let you check each model and tool call. Around this sit dev tools (`adk web`, `adk run`), evaluation (`adk eval`) and deployment (Cloud Run or Agent Runtime). This page follows that order, then builds one complete app.
 
 ```mermaid
 flowchart LR
@@ -57,14 +58,14 @@ flowchart LR
     E --> SS[("Session service: events and state")]
     SS --> MS[("Memory service: long-term recall")]
     R --> DEV["adk web, adk run, adk eval"]
-    R --> DEP["Deploy: Cloud Run or Agent Engine"]
+    R --> DEP["Deploy: Cloud Run or Agent Runtime"]
 ```
 
 ## ⭐ What ADK is and the mental model
 
 **In one line:** ADK is Google's code-first agent framework where everything is an agent (or, from 2.0, a node in a graph), a `Runner` executes it, and every step becomes an event saved in a session.
 
-**Why it exists:** Google needed one framework for its own agent products and for Google Cloud customers. It wanted agents that feel like normal software: written in code, unit-tested, versioned and deployed like a service. It also wanted first-class Gemini features (built-in Google Search, code execution, live audio) and a clean path to Vertex AI.
+**Why it exists:** Google needed one framework for its own agent products and for Google Cloud customers. It wanted agents that feel like normal software: written in code, unit-tested, versioned and deployed like a service. It also wanted first-class Gemini features (built-in Google Search, code execution, live audio) and a clean path to Google Cloud's agent platform.
 
 **Picture it:** A Zomato cloud kitchen. The head chef (`LlmAgent`) decides what to cook based on the order. Fixed stations like "wash, cut, fry" in order are workflow agents. The order ticket that travels with the dish is session state. The kitchen manager who takes the order, runs the kitchen and writes every step in a log book is the `Runner`. The log book entries are events.
 
@@ -102,12 +103,12 @@ flowchart TD
 | Maintainer | Google | LangChain Inc. | OpenAI |
 | Core idea | agent tree, plus graph workflows in 2.0 | explicit state graph | agents with handoffs |
 | Best model fit | Gemini, any via LiteLLM | any | OpenAI, others via adapters |
-| Hosted runtime | Vertex AI Agent Engine | LangGraph Platform | none of its own |
-| Languages | Python, TypeScript, Go, Java | Python, JS | Python, JS |
+| Hosted runtime | Agent Runtime (Gemini Enterprise Agent Platform) | LangGraph Platform | none of its own |
+| Languages | Python, TypeScript, Go, Java, Kotlin | Python, JS | Python, JS |
 
 **What changed in 2.0:** ADK 2.0 added a graph-based **Workflow Runtime**. Agents, tools and functions now run as nodes in a graph. `BaseAgent` became a subclass of `BaseNode`. The old fixed workflow agents (`SequentialAgent` and friends) still run, but the docs say graph and dynamic workflows supersede them for new Python and Go code.
 
-**Interview tip:** "Explain ADK in 30 seconds." Say: "Code-first agent framework from Google. `LlmAgent` for LLM-driven steps, workflow agents or the 2.0 `Workflow` graph for fixed control flow. A `Runner` executes the agent and emits events; a session service persists events and state. Callbacks for guardrails, `adk web` for debugging, `adk eval` for tests, deploy to Cloud Run or Agent Engine."
+**Interview tip:** "Explain ADK in 30 seconds." Say: "Code-first agent framework from Google. `LlmAgent` for LLM-driven steps, workflow agents or the 2.0 `Workflow` graph for fixed control flow. A `Runner` executes the agent and emits events; a session service persists events and state. Callbacks for guardrails, `adk web` for debugging, `adk eval` for tests, deploy to Cloud Run or Agent Runtime."
 
 **Common mistake:**
 - Thinking ADK only works with Gemini. It works best with Gemini, but `LiteLlm` lets you use Claude, GPT or a local model.
@@ -463,7 +464,7 @@ flowchart TD
 | `temp:` | this invocation only, not saved | `state["temp:raw_api_json"]` |
 
 4. Change state only through events: `output_key`, `tool_context.state[...]` or callback context state. ADK records these as `state_delta` and saves them. Editing `session.state` directly on an object you fetched is not saved.
-5. Memory service options: `InMemoryMemoryService` (keyword match, dev) and `VertexAiMemoryBankService` (Memory Bank on Vertex AI, extracts and searches facts).
+5. Memory service options: `InMemoryMemoryService` (keyword match, dev) and `VertexAiMemoryBankService` (Agent Platform's Memory Bank, extracts and searches facts).
 6. You add a finished session with `memory_service.add_session_to_memory(session)`. Agents read memory with the `load_memory` tool (on demand) or `PreloadMemoryTool` (every turn).
 
 Worked example: a Postgres session table at 2 KB per event, 30 events per chat and 100,000 chats a day is about 6 GB of events per day. Plan retention, for example keep 30 days.
@@ -485,7 +486,7 @@ flowchart LR
 
 *Diagram:* Step 4 as a picture: a state change persists only when it rides on an event; editing a fetched session object changes nothing in storage.
 
-**Interview tip:** "Session vs memory in ADK?" Say: "Session is short-term: one conversation's events and state, stored by a session service. Memory is long-term and searchable across sessions, stored by a memory service such as Vertex AI Memory Bank. User-level facts can also live in `user:`-prefixed state."
+**Interview tip:** "Session vs memory in ADK?" Say: "Session is short-term: one conversation's events and state, stored by a session service. Memory is long-term and searchable across sessions, stored by a memory service such as Agent Platform's Memory Bank. User-level facts can also live in `user:`-prefixed state."
 
 **Common mistake:**
 - Shipping `InMemorySessionService` to production. A restart wipes every conversation.
@@ -552,6 +553,105 @@ def refund_guard(tool: BaseTool, args: dict[str, Any],
 
 **Common mistake:**
 - Doing slow network work in every `before_model_callback`. It adds latency to every single LLM call.
+
+## ⭐ Long tasks: deep-agent style in ADK
+
+**In one line:** ADK has no ready-made "deep agent"; you assemble one from pieces: a planner and a plan file for planning, `EnvironmentToolset` for files and shell, task-mode sub-agents to split the work, and compaction plus resumability for long runs.
+
+**Why it exists:** A research report, a codebase migration or a 40-step data analysis does not fit in one context window. The agent has to write a plan, keep notes in files, hand small jobs to separate agents, and pick up where it stopped after a crash. LangChain's [Deep Agents](33-deep-agents.md) gives you all of this in one package. ADK gives you the building blocks, and Google's Antigravity is the ready-made harness.
+
+**Picture it:** The war room for Flipkart's Big Billion Days. The lead writes the plan on a whiteboard (`plan.md`). Each analyst gets one question, works at their own desk and brings back only a summary (a task-mode sub-agent). All notes live on a shared drive (the environment's files). When the shift changes, the old conversation is summarised (compaction), and if the power goes out, work restarts from the same point (resumability).
+
+```mermaid
+flowchart TD
+    APP["App: compaction and resumability"] --> LEAD["Root LlmAgent lead with BuiltInPlanner"]
+    LEAD -->|EnvironmentToolset| FS[("Sandbox files: plan.md, notes.md, report.md")]
+    LEAD -->|task call| RS["researcher: mode task"]
+    RS -->|finish_task with Findings| LEAD
+    LEAD -->|save_artifact| AR[("Artifacts: versioned report")]
+    LEAD -->|require_confirmation| PUB["publish tool"]
+    class LEAD hot
+    classDef hot fill:#111,color:#fff
+    classDef dim fill:#fff
+```
+
+*Diagram:* The lead writes a plan file, hands each sub-question to a task-mode researcher that returns only a structured result, and the App handles the long run with compaction and resume.
+
+**How it works, step by step:**
+
+| Need | ADK piece | Watch out |
+|---|---|---|
+| Planning | `BuiltInPlanner(thinking_config=...)` uses the model's native thinking; `PlanReActPlanner` asks for the plan in prompt tags | There is no todo tool, so keep the plan in a file (`plan.md`) or in state |
+| Files and shell | `EnvironmentToolset`: Execute, ReadFile, WriteFile, EditFile (added in 1.29) | Runs on `LocalEnvironment`, E2B, Daytona, OpenSandbox or the Agent Runtime environment |
+| Splitting work | `LlmAgent(mode="task")` sub-agent | Looks like a tool to the parent, runs until it calls `finish_task`, output is checked against `output_schema` |
+| Large outputs | Artifacts: `ctx.save_artifact`, and the `load_artifacts` tool to read them | Versioned. Since 2.15, `FsspecArtifactService` writes to gs://, s3:// and file:// |
+| Long context | `EventsCompactionConfig` and `ContextCacheConfig` on the `App` | Old events get summarised, so the prompt stays small. The interval counts user turns, not events |
+| After a crash | `ResumabilityConfig(is_resumable=True)` | Some steps can rerun on resume, so keep tools idempotent |
+| Approval | `FunctionTool(..., require_confirmation=True)`, long-running tools | A human says yes before a risky tool runs |
+| Hosted sandbox agent | `ManagedAgent` (added in 2.4) | Plugs the Gemini API's Managed Agents into ADK as an agent |
+
+1. Give the root `LlmAgent` a planner and tell it in the instruction to write the sub-questions to `plan.md` first.
+2. Through `EnvironmentToolset` the agent reads and writes files: findings in `notes.md`, the final draft in `report.md`.
+3. Each sub-question goes to a task-mode sub-agent. It searches in its own context and returns only `Findings` (summary and sources) through `finish_task`. The lead's context stays clean.
+4. The lead appends the result to `notes.md` and ticks it off in `plan.md`. The plan file is the source of truth for progress.
+5. The `App`'s compaction summarises old history every few invocations (user turns), and also when the prompt reaches a token limit. Resumability lets the session pick up where it stopped after a crash.
+6. A risky tool such as publish gets `require_confirmation`; the final report is saved as an artifact.
+
+```python
+from google.adk.agents import LlmAgent
+from google.adk.apps import App, ResumabilityConfig
+from google.adk.apps.app import EventsCompactionConfig
+from google.adk.environment import LocalEnvironment
+from google.adk.planners import BuiltInPlanner
+from google.adk.tools.environment import EnvironmentToolset
+from google.genai import types
+from pydantic import BaseModel
+
+class Findings(BaseModel):
+    summary: str
+    sources: list[str]
+
+def web_search(query: str) -> dict:
+    """Searches the web."""  # plug in your search API here
+    ...
+
+researcher = LlmAgent(
+    name="researcher", model="gemini-3.5-flash",
+    description="Researches one sub-question; returns findings and sources.",
+    instruction="Research the sub-question, then call finish_task.",
+    mode="task", output_schema=Findings, tools=[web_search],
+)
+
+root_agent = LlmAgent(
+    name="lead", model="gemini-3.5-flash",
+    instruction=("Write sub-questions to plan.md. Delegate each to researcher, "
+                 "append results to notes.md, tick off plan.md, then write report.md."),
+    planner=BuiltInPlanner(thinking_config=types.ThinkingConfig(
+        include_thoughts=True, thinking_budget=2048)),
+    tools=[EnvironmentToolset(environment=LocalEnvironment())],  # a remote sandbox in production
+    sub_agents=[researcher],
+)
+
+app = App(name="deep_research", root_agent=root_agent,
+    events_compaction_config=EventsCompactionConfig(compaction_interval=5, overlap_size=1,
+        token_threshold=50_000, event_retention_size=20),
+    resumability_config=ResumabilityConfig(is_resumable=True))
+```
+
+**What the code does:**
+- `researcher` is in `mode="task"`, so it looks like a tool to the lead and returns a result that matches the `Findings` schema; it does not take over the conversation.
+- `BuiltInPlanner` puts Gemini's thinking to work on the plan. The plan itself lives in `plan.md`, so it survives compaction.
+- `EnvironmentToolset` gives the lead files and a shell. `LocalEnvironment` is for development only; in production use E2B, Daytona or the Agent Runtime environment.
+- The `App` compacts every 5 invocations (user turns), not every 5 events. One long autonomous run is a single invocation, so the interval never fires inside it; the token trigger covers that case: when the prompt reaches `token_threshold` (50k tokens), older events are summarised and the newest `event_retention_size` (20) events stay word for word. The run is also resumable.
+
+**If you want a ready-made harness:** Google's **Antigravity SDK** (`google-antigravity`, alpha) gives you the same agent harness that runs Google's own products: file tools, `run_command` with approval, `invoke_subagent`, compaction, hooks, policies and MCP. Its hosted form is the Gemini API's **Managed Agents** (preview, Interactions API): a Google-hosted Linux sandbox whose files persist through an environment ID, customised with `AGENTS.md` and `.agents/skills/`, and able to run in the background. Limits: Gemini models only, no structured output, and subagent delegation is not supported yet. In ADK, `ManagedAgent` lets you use it as one sub-step. The long-horizon harness recipe in `google/adk-recipes` shows a full harness on ADK (Memory Bank, a per-user sandbox, a background subagent, skills, compaction), but Google does not treat it as an officially supported product.
+
+**Interview tip:** "How would you build a deep agent in ADK?" Say: "ADK has pieces, not a ready harness. A planner and a `plan.md` file, `EnvironmentToolset` on a sandbox, a task-mode sub-agent per sub-task that returns a structured result through `finish_task`, compaction and resumability on the `App`, and `require_confirmation` on risky tools. If I want a ready harness and Gemini-only is fine, Antigravity; if I want a model-agnostic ready harness, LangChain Deep Agents."
+
+**Common mistake:**
+- Running the pieces of a long task through the default transfer (`sub_agents` without `mode="task"`). The conversation moves to the sub-agent and the lead loses control. If you need the result back, use `mode="task"` or `AgentTool`.
+- `LocalEnvironment` in production. The agent runs a shell on your server machine. Use a remote sandbox.
+- Email or payment tools without an idempotency key in a resumable app. They can run twice on resume.
 
 ## ⭐ A complete small app: Zomato-style order support bot
 
@@ -749,8 +849,8 @@ sequenceDiagram
 
 **How it works, step by step:**
 
-1. Gemini: `model="gemini-3.5-flash"`. Use the Gemini API key for development, or Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, project and location) for enterprise.
-2. Others: `from google.adk.models.lite_llm import LiteLlm`, then `model=LiteLlm(model="anthropic/claude-sonnet-4-5")` or `"openai/gpt-4.1"`, with that provider's key in env.
+1. Gemini: `model="gemini-3.5-flash"`. Use the Gemini API key for development, or a Google Cloud project (`GOOGLE_GENAI_USE_VERTEXAI=TRUE`, project and location) for enterprise.
+2. Others: `from google.adk.models.lite_llm import LiteLlm`, then `model=LiteLlm(model="anthropic/claude-sonnet-5-5")` or `"openai/gpt-5.5"`, with that provider's key in env.
 3. Local: `LiteLlm(model="ollama_chat/llama3.1")` for an Ollama server.
 4. Gemini-only features (built-in `google_search`, Live streaming) do not work through LiteLLM.
 
@@ -776,6 +876,7 @@ Worked example on cost: if triage runs on a flash model at roughly one-tenth the
 3. `adk web` (run from the parent folder) opens the Dev UI: chat, events tab, state, traces, and a button to save the chat as an eval case.
 4. `adk api_server` serves the agent as a local FastAPI (REST) server; add `--a2a` to expose agents over A2A.
 5. Agents can also be defined in YAML (Agent Config) for no-code setups.
+6. Version 2.15 removed the Visual Agent Builder from ADK Web. Write agents in code or Agent Config. To scaffold and deploy a new project, use Agents CLI (`google-agents-cli`), which replaced the archived Agent Starter Pack.
 
 **Interview tip:** "How do you debug a wrong tool call in ADK?" Say: "Reproduce in `adk web`, open the event list, check the exact `LlmRequest` (instruction, tool schemas) and the function call the model returned. Usually the fix is a clearer tool docstring or a narrower tool list."
 
@@ -814,6 +915,7 @@ flowchart LR
 3. Default criteria: `tool_trajectory_avg_score` (did it call the right tools in order; 1.0 = perfect) and `response_match_score` (text similarity to the reference, e.g. threshold 0.8).
 4. Run `adk eval path/to/agent path/to/cases.evalset.json --config_file_path eval_config.json`, or `AgentEvaluator.evaluate(...)` inside pytest.
 5. Add LLM-as-judge criteria where text similarity is too strict.
+6. Since 2.15, eval also gives pass@k (at least one of k tries passes) and pass^k (all k tries pass). pass^k tells you more honestly how reliable a non-deterministic agent is.
 
 Worked example: 50 cases, trajectory threshold 1.0. After a prompt change, 46 pass and 4 fail because `refund_desk` skipped `get_order`. You block the deploy and fix the instruction.
 
@@ -824,7 +926,7 @@ Worked example: 50 cases, trajectory threshold 1.0. After a prompt change, 46 pa
 
 ## Production concerns and deployment
 
-**In one line:** Ship ADK as a container on Cloud Run or GKE, or on Vertex AI Agent Engine (managed), with a durable session service, tracing, evals in CI and A2A for cross-team agents.
+**In one line:** Ship ADK as a container on Cloud Run or GKE, or on Agent Runtime (managed), with a durable session service, tracing, evals in CI and A2A for cross-team agents.
 
 **Why it exists:** A demo on a laptop has no persistence, no scaling, no auth and no traces.
 
@@ -836,7 +938,7 @@ flowchart LR
     U["Users"] -->|SSE stream| CR
     CR --> DB[("Cloud SQL Postgres: sessions")]
     CR --> MB[("Memory Bank: long-term memory")]
-    CR --> GM["Gemini on Vertex AI"]
+    CR --> GM["Gemini on Agent Platform"]
     CR -.->|OTel traces| TR["Cloud Trace or Langfuse"]
     CR -->|A2A via agent card URL| RA["Another team's agent"]
     class CR hot
@@ -848,7 +950,7 @@ flowchart LR
 
 **How it works, step by step:**
 
-1. **Deploy:** `adk deploy cloud_run --with_ui <folder>` builds a container on Cloud Run. `adk deploy agent_engine` targets Vertex AI Agent Engine (the README now calls it Agent Runtime on the Gemini Enterprise Agent Platform). GKE or any Docker host also works.
+1. **Deploy:** `adk deploy cloud_run --with_ui <folder>` builds a container on Cloud Run. `adk deploy agent_engine` targets Agent Runtime on the Gemini Enterprise Agent Platform (it was called Vertex AI Agent Engine before April 2026). If you deploy with Agents CLI, the flag is `-d agent_runtime`. GKE or any Docker host also works.
 2. **Persistence:** `DatabaseSessionService` (Postgres or Cloud SQL) or `VertexAiSessionService`. Memory Bank for long-term memory.
 3. **Observability:** ADK emits OpenTelemetry traces; send them to Cloud Trace or any OTel backend (Langfuse, Arize Phoenix and others integrate).
 4. **Streaming:** `run_async` yields partial events; stream them over SSE. Bidirectional audio and video use `run_live` with Gemini Live models.
@@ -859,10 +961,10 @@ flowchart LR
 | Option | You manage | Good for |
 |---|---|---|
 | Cloud Run | container, scaling settings, DB | most teams, custom API around the agent |
-| Vertex AI Agent Engine | little: managed sessions, memory, scaling | Google Cloud shops that want managed |
+| Agent Runtime | little: managed sessions, memory, scaling | Google Cloud shops that want managed |
 | GKE | everything | big platforms with existing Kubernetes |
 
-**Interview tip:** "How do you make an ADK agent production-ready?" Say: "Durable sessions in Postgres or Vertex, OTel tracing, `adk eval` in CI with trajectory checks, callbacks for policy, step and cost limits, secrets in Secret Manager, deploy on Cloud Run or Agent Engine, and A2A only across team boundaries."
+**Interview tip:** "How do you make an ADK agent production-ready?" Say: "Durable sessions in Postgres or Agent Platform, OTel tracing, `adk eval` in CI with trajectory checks, callbacks for policy, step and cost limits, secrets in Secret Manager, deploy on Cloud Run or Agent Runtime, and A2A only across team boundaries."
 
 **Common mistake:**
 - Broad `except Exception` inside tools in 2.0. It hides failures from the framework and disables automatic retries for that step.
@@ -878,7 +980,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q1{"On Google Cloud, or need Gemini built-ins or Agent Engine?"} -->|yes| ADK["Google ADK"]
+    Q1{"On Google Cloud, or need Gemini built-ins or Agent Runtime?"} -->|yes| ADK["Google ADK"]
     Q1 -->|no| Q2{"Complex long-running flow needing explicit control?"}
     Q2 -->|yes| LG["LangGraph"]
     Q2 -->|no| Q3{"OpenAI-centric bot with routing?"}
@@ -893,7 +995,7 @@ flowchart TD
 
 **How it works, step by step:**
 
-1. Use ADK when: your stack is Google Cloud, you want Gemini built-ins (search grounding, Live audio), you want a managed runtime (Agent Engine), or you need A2A across teams.
+1. Use ADK when: your stack is Google Cloud, you want Gemini built-ins (search grounding, Live audio), you want a managed runtime (Agent Runtime), or you need A2A across teams.
 2. Avoid or think twice when: the team is deep in LangChain tools, you need the most mature checkpoint-and-time-travel story, or you want the smallest dependency.
 3. Compare on the axes below.
 
@@ -904,8 +1006,22 @@ flowchart TD
 | Durability | session services, 2.0 resume | checkpointer per step, time travel | session stores | limited |
 | Human-in-the-loop | tool confirmation, 2.0 HITL nodes | `interrupt()` | approval via guardrails or tools | human input flag |
 | Dev UI and eval | `adk web`, `adk eval` built in | LangGraph Studio, LangSmith (separate) | tracing dashboard | CLI, enterprise UI |
-| Managed hosting | Vertex AI Agent Engine | LangGraph Platform | none of its own | CrewAI enterprise |
+| Managed hosting | Agent Runtime | LangGraph Platform | none of its own | CrewAI enterprise |
 | Best fit | Gemini and Google Cloud teams | complex, long-running flows | OpenAI-centric bots | quick role-based pipelines |
+
+**If you are building a deep agent: Deep Agents vs ADK vs Antigravity.** The full detail is on the [Deep Agents](33-deep-agents.md) page.
+
+| | LangChain Deep Agents | Google ADK | Antigravity SDK and Managed Agents |
+|---|---|---|---|
+| What it is | ready-made harness (`create_deep_agent`) | framework; you assemble the harness | Google's ready-made harness |
+| Planning | `write_todos`, opt-in since 0.7 | planners; plan kept in a file or state | the harness plans internally |
+| Files | virtual files, pluggable backends | `EnvironmentToolset`, artifacts | workspace file tools; Managed keeps sandbox files |
+| Subagents | `task` tool, async subagents | task-mode sub-agents, `AgentTool`, transfer, Workflow, A2A | `invoke_subagent`; not yet in Managed |
+| Human approval | `interrupt_on` | `require_confirmation`, long-running tools | allow, deny and ask-user policies |
+| Context | summarization middleware | compaction and caching configs | built-in compaction (Managed at about 135k tokens) |
+| Sandbox | sandbox backends: Daytona, Modal, Runloop, E2B, LangSmith | E2B, Daytona, OpenSandbox, Agent Runtime | Managed: Google-hosted Linux sandbox |
+| Deploy | LangSmith Deployment or self-host | Cloud Run, GKE, Agent Runtime | your own infra or the Gemini API |
+| Models | any LangChain model | tuned for Gemini, others through LiteLLM | Gemini only (plus local Gemma) |
 
 **Interview tip:** "ADK vs LangGraph?" Say: "LangGraph gives the most explicit control and the most mature checkpointing; it is provider-neutral. ADK gives a fuller kit out of the box: Dev UI, eval, session and memory services, Google deploy targets and A2A. On Google Cloud with Gemini I lean ADK; for complex provider-neutral flows, LangGraph."
 
@@ -960,13 +1076,13 @@ A: A `before_tool_callback` that checks `tool.name` and `args["amount"]` and ret
 A: Wrap it: `model=LiteLlm(model="anthropic/claude-...")` with the Anthropic key in env. Gemini-only built-in tools will not work for that agent.
 
 **Q: Session state vs memory service?**
-A: State is a key-value dict inside one session (with `user:` and `app:` prefixes for wider scope). The memory service stores and searches knowledge across sessions, e.g. Vertex AI Memory Bank, accessed with `load_memory`.
+A: State is a key-value dict inside one session (with `user:` and `app:` prefixes for wider scope). The memory service stores and searches knowledge across sessions, e.g. Agent Platform's Memory Bank, accessed with `load_memory`.
 
 **Q: How do you evaluate an ADK agent?**
 A: `adk eval` or `AgentEvaluator` in pytest with evalset files. Score the tool trajectory and the response (similarity or LLM judge). Run it in CI and block deploys on regression.
 
-**Q: Cloud Run or Agent Engine?**
-A: Cloud Run when you want your own API around the agent and full control of the container and database. Agent Engine when you want Google to manage sessions, memory and scaling and you accept tighter coupling to Vertex AI.
+**Q: Cloud Run or Agent Runtime?**
+A: Cloud Run when you want your own API around the agent and full control of the container and database. Agent Runtime when you want Google to manage sessions, memory and scaling and you accept tighter coupling to Google Cloud.
 
 **Q: When would you use A2A in ADK instead of sub-agents?**
 A: When the other agent is owned by another team, runs as a separate service, or is written in another framework. Inside one codebase, plain sub-agents are simpler and faster.
@@ -983,12 +1099,20 @@ A: Some nodes rerun on resume, so a non-idempotent tool such as a refund can run
 **Q: How do you keep ADK costs down?**
 A: Deterministic routing in workflows (zero LLM calls), a cheap model for triage, small tool outputs, `before_model_callback` caching for repeated questions, and loop caps.
 
+**Q: How would you build an agent like LangChain Deep Agents in ADK?**
+A: ADK gives you pieces, not a ready harness. A planner plus a `plan.md` file, `EnvironmentToolset` on a sandbox, `mode="task"` sub-agents for sub-tasks that return a schema-checked result through `finish_task`, compaction and resumability on the `App`, and `require_confirmation` on risky tools. If you want a ready harness, use Deep Agents (any model) or Antigravity (Gemini only).
+
+**Q: What is Antigravity, and how is it different from ADK?**
+A: Antigravity is Google's ready-made agent harness. The SDK runs locally (alpha); Managed Agents run in a Google-hosted sandbox on the Gemini API (preview). ADK is a framework in which you write your own agents and workflows, and `ManagedAgent` lets it call an Antigravity agent as one step. Managed Agents are Gemini-only for now, with no structured output and no subagent delegation.
+
 ## Read next
 
 - [Agent Frameworks and Tooling](19-agent-frameworks.md)
 - [LangGraph Core](02-langgraph-core.md)
 - [OpenAI Agents SDK](27-openai-agents-sdk.md)
 - [Tools, MCP & A2A](07-tools-mcp-a2a.md)
+- [Deep Agents](33-deep-agents.md)
+- [AI Stack in 2026](34-ai-stack-2026.md)
 
 ## Checklist
 
@@ -1002,3 +1126,4 @@ A: Deterministic routing in workflows (zero LLM calls), a cheap model for triage
 - [ ] I can explain how to use non-Gemini models with `LiteLlm`.
 - [ ] I can explain `adk web`, `adk eval` and deploying to Cloud Run or Agent Engine.
 - [ ] I can compare ADK with LangGraph and the OpenAI Agents SDK and say when to pick each.
+- [ ] I can assemble a long, deep-agent-style task in ADK (planner, `EnvironmentToolset`, task-mode sub-agents, compaction) and explain how it differs from Deep Agents and Antigravity.

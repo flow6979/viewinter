@@ -1,6 +1,6 @@
 **Ek line:** LangChain 1.x chat models, messages aur tools ke liye provider-neutral layer hai, plus `create_agent`, ek prebuilt tool-calling agent jo LangGraph pe chalta hai aur middleware se customise hota hai.
 
-- **Products:** LangChain = integrations + `create_agent`; LangGraph = runtime (state, checkpoints, interrupts); LangSmith = tracing, evals, deployment; Deep Agents = upar planning, virtual files, subagents.
+- **Products:** LangChain = integrations + `create_agent`; LangGraph = runtime (state, checkpoints, interrupts); LangSmith = tracing, evals, deployment; Deep Agents (`deepagents` 0.7.x) = `create_agent` ke upar harness: virtual files, `task` subagents, summarization, skills, `AGENTS.md` memory; `write_todos` planning 0.7 se opt-in.
 - **Package split:** `langchain-core` (interfaces, Runnables), `langchain` (agents, messages, tools, `init_chat_model`), partner packages (`langchain-openai`, `langchain-anthropic`), `langchain-text-splitters`, purani chains ke liye `langchain-classic`. Python 3.10+.
 - **1.0 me kya badla (Oct 2025):** chains aur `AgentExecutor` ki jagah `create_agent`; hooks middleware bane; standard `content_blocks`; `.text` property hai; legacy code `langchain-classic` me.
 - **Chat models:** `init_chat_model("openai:gpt-5.5")`; har provider ke liye same `invoke`, `stream`, `batch`, `bind_tools`, `with_structured_output`; tokens ke liye `usage_metadata`.

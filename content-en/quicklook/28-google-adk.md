@@ -1,4 +1,4 @@
-**In one line:** Google's code-first agent framework (written against `google-adk` 2.x): `LlmAgent` for LLM-driven steps, workflow agents or the 2.0 `Workflow` graph for fixed control flow, a `Runner` that turns every step into an event, and session services that persist events and state.
+**In one line:** Google's code-first agent framework (written against `google-adk` 2.x, 2.17.1 in December 2026; docs at adk.dev): `LlmAgent` for LLM-driven steps, workflow agents or the 2.0 `Workflow` graph for fixed control flow, a `Runner` that turns every step into an event, and session services that persist events and state.
 
 - **`LlmAgent` (`Agent`):** `instruction` (system prompt, reads state via `{key}` or `{key?}`), `description` (used by the parent to route), `tools`, `sub_agents`, `output_key` (saves final text to state), `output_schema`.
 - **Workflow agents:** `SequentialAgent` (shared state, in order), `ParallelAgent` (unique `output_key` per branch), `LoopAgent` (`max_iterations`, stop with `exit_loop` / `escalate`). Zero LLM calls for routing.
@@ -10,9 +10,10 @@
 - **Callbacks:** before/after agent, model, tool. Return a value from a "before" callback to skip the real step: the place for guardrails and caching.
 - **Runner loop:** load session, run agent, each yielded event is committed with its `state_delta` before the agent continues; final response = text with no tool calls.
 - **Models:** Gemini by name; others via `LiteLlm(model="anthropic/...")`. Gemini built-in tools do not work through LiteLLM.
-- **Dev, eval, deploy:** `adk web` / `adk run` / `adk api_server --a2a`; `adk eval` scores tool trajectory and response; deploy to Cloud Run or Vertex AI Agent Engine; OTel traces; A2A via `to_a2a` and `RemoteA2aAgent`.
+- **Dev, eval, deploy:** `adk web` / `adk run` / `adk api_server --a2a`; `adk eval` scores tool trajectory and response; deploy to Cloud Run or Agent Runtime (Gemini Enterprise Agent Platform, previously Vertex AI Agent Engine); Agents CLI to scaffold (Agent Starter Pack is archived); pass@k and pass^k in eval since 2.15; OTel traces; A2A via `to_a2a` and `RemoteA2aAgent`.
+- **Long, deep-agent-style tasks:** no ready harness, so assemble the pieces: `BuiltInPlanner` or `PlanReActPlanner` plus `plan.md`, `EnvironmentToolset` for files and shell (on a sandbox), `mode="task"` sub-agents that return an `output_schema` result through `finish_task`, artifacts, `EventsCompactionConfig` and `ResumabilityConfig` on the `App`. Ready harness: the Antigravity SDK (alpha) and the Gemini API's Managed Agents (preview, Gemini only, no subagents yet); from ADK through `ManagedAgent`.
 - **2.0 upgrade gotchas:** new event fields (`node_info`, `output`), do not append to `session.events`, no broad `except Exception` in tools (kills retries), nodes may rerun on resume so make side effects idempotent.
 
-**Say in the interview:** "LLM for judgment, workflows for fixed steps. State moves between agents through session state as event deltas. Policies live in `before_tool_callback`, not the prompt. On Google Cloud with Gemini I pick ADK for its Dev UI, eval and Agent Engine; for provider-neutral complex flows, LangGraph."
+**Say in the interview:** "LLM for judgment, workflows for fixed steps. State moves between agents through session state as event deltas. Policies live in `before_tool_callback`, not the prompt. On Google Cloud with Gemini I pick ADK for its Dev UI, eval and Agent Runtime; for provider-neutral complex flows, LangGraph."
 
 **Avoid:** `InMemorySessionService` in production; vague sub-agent descriptions; giving every agent every tool; mixing `google_search` with function tools in one agent; editing a fetched `session.state` directly; non-idempotent refund tools in a resumable 2.0 workflow.

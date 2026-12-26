@@ -80,7 +80,7 @@ flowchart TD
 |---|---|---|
 | LangChain (`langchain`) | agent framework: models, tools, `create_agent`, middleware | ek loop aur kuch tools wale zyada tar agents |
 | LangGraph (`langgraph`) | low-level runtime: graphs, state, checkpoints, interrupts | custom control flow, multi-agent, durable runs |
-| Deep Agents (`deepagents`) | LangChain agents pe opinionated harness: planning, virtual files, subagents | lambe research ya coding tasks |
+| [Deep Agents](33-deep-agents.md) (`deepagents`) | `create_agent` pe opinionated harness: virtual files, subagents, summarization, skills aur memory; planning (`write_todos`) 0.7 se opt-in | lambe research ya coding tasks |
 | LangSmith | hosted platform: tracing, evals, prompts, deployment | upar wale kisi ko bhi debug aur measure karna |
 
 **Interview tip:** "LangChain vs LangGraph?" Bolo: "LangGraph runtime hai: state, graph, checkpoints, interrupts. LangChain 1.x upar wali layer hai: model aur tool integrations plus `create_agent`, jo khud ek LangGraph graph hai. Main `create_agent` se shuru karta hoon aur custom control flow chahiye ho to LangGraph pe utarta hoon."
@@ -939,7 +939,7 @@ A: 2-step ek LLM call hai, sasta aur predictable, single-fact sawalon ke liye ac
 A: Versions freeze karo, production logs se eval set banao, agent ko `create_agent` aur custom hooks ke liye middleware se dobara likho, purani chains ko kuch time `langchain-classic` pe rakho, evals compare karo, phir flag ke peeche roll out karo.
 
 **Q: Deep Agents kya hai aur kab use karoge?**
-A: LangChain agents ke upar opinionated harness jisme planning, virtual filesystem aur subagents hain. Lambe research ya coding tasks ke liye jahan ye built-in chahiye; poora control chahiye to plain `create_agent`.
+A: `create_agent` ke upar opinionated harness (Claude Code se inspired): virtual filesystem pluggable backends ke saath, `task` tool se subagents, auto summarization, aur skills aur `AGENTS.md` memory. 2025 me planning tool (`write_todos`) default tha; 0.7 (July 2026) se wo opt-in hai aur default system prompt khaali hai. Lambe research ya coding tasks ke liye jahan ye built-in chahiye; poora control chahiye to plain `create_agent`. Detail: [Deep Agents](33-deep-agents.md).
 
 **Q: Har conversation ki cost pe cap kaise lagaoge?**
 A: Har run aur har thread pe `ModelCallLimitMiddleware` aur `ToolCallLimitMiddleware`, saste model se summarisation, caching ke liye stable prompt prefix, aur LangSmith se tokens per thread pe alerts.
@@ -950,6 +950,7 @@ A: Har run aur har thread pe `ModelCallLimitMiddleware` aur `ToolCallLimitMiddle
 - [LangGraph Core](02-langgraph-core.md)
 - [LlamaIndex](24-llamaindex.md)
 - [OpenAI Agents SDK](27-openai-agents-sdk.md)
+- [Deep Agents](33-deep-agents.md)
 
 ## Checklist
 

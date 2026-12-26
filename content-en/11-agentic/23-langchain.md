@@ -80,7 +80,7 @@ flowchart TD
 |---|---|---|
 | LangChain (`langchain`) | agent framework: models, tools, `create_agent`, middleware | most agents with one loop and some tools |
 | LangGraph (`langgraph`) | low-level runtime: graphs, state, checkpoints, interrupts | custom control flow, multi-agent, durable runs |
-| Deep Agents (`deepagents`) | opinionated harness on LangChain agents: planning, virtual files, subagents | long research or coding tasks |
+| [Deep Agents](33-deep-agents.md) (`deepagents`) | opinionated harness on `create_agent`: virtual files, subagents, summarization, skills and memory; planning (`write_todos`) opt-in since 0.7 | long research or coding tasks |
 | LangSmith | hosted platform: tracing, evals, prompts, deployment | debugging and measuring any of the above |
 
 **Interview tip:** "LangChain vs LangGraph?" Say: "LangGraph is the runtime: state, graph, checkpoints, interrupts. LangChain 1.x is the higher layer: model and tool integrations plus `create_agent`, which is itself a LangGraph graph. I start with `create_agent` and drop to LangGraph when I need custom control flow."
@@ -939,7 +939,7 @@ A: 2-step is one LLM call, cheap and predictable, good for single-fact questions
 A: Freeze versions, build an eval set from production logs, rewrite the agent with `create_agent` and middleware for custom hooks, keep any old chains on `langchain-classic` temporarily, compare evals, then roll out behind a flag.
 
 **Q: What is Deep Agents and when would you use it?**
-A: An opinionated harness on top of LangChain agents with planning, a virtual filesystem and subagents. Use it for long research or coding tasks where you want those built in; use plain `create_agent` when you want full control.
+A: An opinionated harness on top of `create_agent` (inspired by Claude Code): a virtual filesystem with pluggable backends, subagents through the `task` tool, automatic summarization, and skills plus `AGENTS.md` memory. In 2025 the planning tool (`write_todos`) was on by default; since 0.7 (July 2026) it is opt-in and the default system prompt is empty. Use it for long research or coding tasks where you want those built in; use plain `create_agent` when you want full control. Details: [Deep Agents](33-deep-agents.md).
 
 **Q: How do you cap cost per conversation?**
 A: `ModelCallLimitMiddleware` and `ToolCallLimitMiddleware` per run and per thread, summarisation with a cheap model, stable prompt prefix for caching, and alerts on tokens per thread from LangSmith.
@@ -950,6 +950,7 @@ A: `ModelCallLimitMiddleware` and `ToolCallLimitMiddleware` per run and per thre
 - [LangGraph Core](02-langgraph-core.md)
 - [LlamaIndex](24-llamaindex.md)
 - [OpenAI Agents SDK](27-openai-agents-sdk.md)
+- [Deep Agents](33-deep-agents.md)
 
 ## Checklist
 
