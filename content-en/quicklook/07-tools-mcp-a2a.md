@@ -5,7 +5,8 @@
 - **Large outputs:** pagination, token-capped truncation with "N more results", a `concise | detailed` option, drop low-signal fields.
 - **100+ tools:** tool RAG (embed descriptions, bind top 5–15), hierarchical routing or per-domain sub-agents; keep the tool set stable per session for caching; measure tool-retrieval recall.
 - **MCP roles:** host (the app), client (1:1 connection per server), server. Primitives: tools (model-controlled), resources (app-controlled, by URI), prompts (user-controlled).
-- **MCP wire:** JSON-RPC 2.0; `initialize` → `tools/list` → `tools/call`; stdio for local subprocesses, Streamable HTTP + OAuth for remote multi-user (HTTP+SSE is deprecated).
+- **MCP wire:** JSON-RPC 2.0; (2025 flow) `initialize` → `tools/list` → `tools/call`; stdio for local subprocesses, Streamable HTTP + OAuth for remote multi-user (HTTP+SSE is deprecated).
+- **MCP 2026-07-28:** stateless: `initialize` and `Mcp-Session-Id` are gone, every request carries its version in `_meta`, `server/discover`, server questions through MRTR (`input_required` → retry with `inputResponses`), the Tasks extension, Roots/Sampling/Logging deprecated, CIMD instead of DCR.
 - **MCP auth:** OAuth 2.1 with PKCE, audience-bound tokens, no token passthrough, least-privilege scopes; take `user_id` from the token, not an arg.
 - **MCP risks:** tool poisoning, rug pull, tool shadowing, indirect injection; the lethal trifecta (private data + untrusted content + exfiltration channel); pin, allow-list, HITL on writes.
 - **A2A:** Agent Card at `/.well-known/agent-card.json`; stateful tasks (`submitted → working → input-required → completed`); messages and artifacts made of parts; JSON-RPC over HTTPS, SSE, push webhooks.

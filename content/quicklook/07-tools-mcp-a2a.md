@@ -5,7 +5,8 @@
 - **Bade outputs:** pagination, token-capped truncation + "N aur results", `concise | detailed` option, low-signal fields hatao.
 - **100+ tools:** tool RAG (descriptions embed, top 5–15 bind), hierarchical routing ya per-domain sub-agents; caching ke liye session me tool set stable; tool-retrieval recall naapo.
 - **MCP roles:** host (app), client (har server se 1:1 connection), server. Primitives: tools (model control), resources (app control, URI se), prompts (user control).
-- **MCP wire:** JSON-RPC 2.0; `initialize` → `tools/list` → `tools/call`; local subprocess ke liye stdio, remote multi-user ke liye Streamable HTTP + OAuth (HTTP+SSE deprecated).
+- **MCP wire:** JSON-RPC 2.0; (2025 flow) `initialize` → `tools/list` → `tools/call`; local subprocess ke liye stdio, remote multi-user ke liye Streamable HTTP + OAuth (HTTP+SSE deprecated).
+- **MCP 2026-07-28:** stateless: `initialize` aur `Mcp-Session-Id` gaye, har request `_meta` me version laati hai, `server/discover`, server ke sawal MRTR se (`input_required` → `inputResponses` ke saath retry), Tasks extension, Roots/Sampling/Logging deprecated, DCR ki jagah CIMD.
 - **MCP auth:** PKCE ke saath OAuth 2.1, audience-bound tokens, token passthrough nahi, least-privilege scopes; `user_id` token se lo, arg se nahi.
 - **MCP risks:** tool poisoning, rug pull, tool shadowing, indirect injection; lethal trifecta (private data + untrusted content + exfiltration channel); pin, allow-list, writes pe HITL.
 - **A2A:** `/.well-known/agent-card.json` pe Agent Card; stateful tasks (`submitted → working → input-required → completed`); parts se bane messages aur artifacts; HTTPS pe JSON-RPC, SSE, push webhooks.

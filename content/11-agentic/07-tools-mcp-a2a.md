@@ -262,6 +262,8 @@ Pehle ye yaad rakho, kaun kya karta hai:
 
 **LLM kabhi MCP server se seedha baat nahi karta. Tumhara host/client code karta hai.** LLM ko pata bhi nahi ki tool MCP se aaya ya local function hai.
 
+> **Version note:** Ye walk-through protocol `2025-06-18` wala flow hai (`2025-11-25` me bhi handshake yahi tha). Aaj bhi bahut servers aur clients yahi bolte hain. 28 July 2026 ke spec (`2026-07-28`) me `initialize` handshake aur sessions hat gaye: Step 1 ki jagah har request apna version aur capabilities `_meta` me laati hai. Naya flow neeche "MCP 2026-07-28 me kya badla" section me hai.
+
 **Step 1: Handshake (`initialize`).** Agent start hote hi client server ko bataata hai ki wo kaunsa protocol version aur features samajhta hai.
 
 ```json
@@ -390,7 +392,7 @@ Dhyan do: Step 1 aur 2 **ek baar** hote hain (connect pe). Step 3 se 7 **har saw
 
 ## MCP flow ek animated diagram me
 
-Upar wala poora walk-through, message by message:
+Upar wala poora walk-through (2025-06-18 flow), message by message:
 
 ```mermaid
 sequenceDiagram
@@ -451,6 +453,8 @@ Yaad rakhne ka tareeka: tools = model ke haath, resources = app ke haath, prompt
 - **Elicitation:** server user se beech me extra input maangta hai ("kaunsi branch?").
 - **Roots:** client server ko batata hai ki kaunse folders/URIs pe kaam karna allowed hai.
 
+`2026-07-28` me Sampling aur Roots deprecated hain (kam se kam 12 mahine chalenge), aur server ke ye sawal ab server-initiated requests ki jagah MRTR se aate hain (neeche dekho).
+
 **Wire format:** saare messages **JSON-RPC 2.0** hain: request me `id` + `method` + `params`, response me same `id` + `result` ya `error`, notification me `id` nahi. Tool set badle to server `notifications/tools/list_changed` bhejta hai, client dobara `tools/list` karta hai.
 
 **Transports** (messages jaate kaise hain):
@@ -478,6 +482,92 @@ flowchart LR
 **Interview tip:** "MCP integration ka standard hai, agent framework nahi. Tools model control karta hai, resources app control karta hai, prompts user. Local ke liye stdio, remote multi-user ke liye Streamable HTTP + OAuth."
 
 **Common galti:** ye bolna ki "LLM MCP server ko call karta hai". LLM sirf `tool_use` likhta hai; call host ka client karta hai.
+
+## ⭐ MCP 2026-07-28 me kya badla
+
+**Ek line me:** 28 July 2026 ke spec ne MCP ko stateless request/response protocol bana diya: handshake aur session hat gaye, har request apni pehchaan khud laati hai, aur server ke beech-me sawal Multi Round-Trip Requests (MRTR) se aate hain.
+
+**Problem:** upar wala flow stateful hai. Connect pe handshake hota hai, `Mcp-Session-Id` se session chalta hai, aur server ulta client se requests (sampling, elicitation, roots) bhej sakta hai, jiske liye stream khula rehna chahiye. Remote server 10 machines pe load balancer ke peeche ho to har request usi machine pe bhejni padti thi jahan session hai. Stream tooti to request atak gayi.
+
+**Analogy:** pehle MCP phone call tha: "hello, main my-agent hoon, mera version ye hai" bolke line khuli rakhte the. Ab ye courier booking jaisa hai: har parcel pe poora address aur sender ka naam likha hai, koi bhi counter use le sakta hai.
+
+> **Example:** GitHub issues wala same sawal, naye spec me.
+
+**Step 1 (optional): `server/discover`.** Client chahe to pehle poochh le ki server kaunse versions aur capabilities support karta hai. Server ke liye ye method implement karna zaroori hai; client ke liye call karna optional hai. stdio pe purane servers ke saath ye backward-compatibility probe ka kaam bhi karta hai.
+
+**Step 2: `tools/list`, bina handshake ke.** Har request ke `params._meta` me version aur client capabilities jaati hain. HTTP pe `MCP-Protocol-Version` aur `Mcp-Method` headers bhi.
+
+```http
+POST /mcp HTTP/1.1
+Content-Type: application/json
+Accept: application/json, text/event-stream
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/list
+
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+ "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                      "io.modelcontextprotocol/clientInfo": {"name": "my-agent", "version": "2.0.0"},
+                      "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}}}}
+```
+
+Result me tools ke saath `ttlMs` aur `cacheScope` aate hain, taaki client list cache kare aur baar-baar na maange. Har result me `resultType` hota hai; normal jawab `"complete"`.
+
+**Step 3: `tools/call`.** Same tarah, plus `Mcp-Name: list_issues` header. Gateway body padhe bina jaan leta hai kaunsa tool call ho raha hai: rate limit, routing aur audit ke liye.
+
+**Step 4: server ko beech me kuch chahiye (MRTR).** Maan lo `create_issue` se pehle server user se repo confirm karwana chahta hai. Purane flow me server client ko `elicitation/create` request bhejta tha. Ab server tool call ka jawab hi aisa deta hai:
+
+```json
+{"jsonrpc": "2.0", "id": 4,
+ "result": {"resultType": "input_required",
+            "inputRequests": {"pick_repo": {"method": "elicitation/create",
+                "params": {"mode": "form", "message": "Issue kis repo me banana hai?",
+                           "requestedSchema": {"type": "object",
+                                               "properties": {"repo": {"type": "string"}},
+                                               "required": ["repo"]}}}},
+            "requestState": "b64-opaque-state"}}
+```
+
+Client user se poochhta hai, phir **naye `id`** ke saath wahi `tools/call` dobara bhejta hai. `params` me `inputResponses` (`{"pick_repo": {"action": "accept", "content": {"repo": "shop-api"}}}`), same `requestState`, aur `_meta` me phir se version aur `clientCapabilities` jaate hain (har request pe zaroori). Server ko beech me kuch yaad nahi rakhna padta.
+
+**Step 5: calls ke beech state.** Server ko kuch yaad rakhna ho (jaise ek draft PR), to woh tool result me ek handle (`draft_id`) lautata hai, aur model agle tool call me use argument ki tarah bhejta hai. State model ko dikhti hai, transport me chhupi nahi.
+
+```mermaid
+sequenceDiagram
+    participant C as MCP client
+    participant S as MCP server
+    participant U as User
+    C->>S: tools/call create_issue, id 4, version in _meta
+    S-->>C: input_required, pick_repo, requestState
+    C->>U: kis repo me banana hai?
+    U-->>C: shop-api
+    C->>S: tools/call create_issue, id 5, inputResponses plus requestState
+    S-->>C: complete, issue 42 created
+```
+
+**Purana vs naya:**
+
+| | 2025-06-18 / 2025-11-25 | 2026-07-28 |
+|---|---|---|
+| Shuruaat | `initialize` + `notifications/initialized` | koi handshake nahi; optional `server/discover` |
+| Version aur capabilities | handshake me ek baar | har request ke `_meta` me |
+| Session | `Mcp-Session-Id` header | hat gaya; state explicit handles se |
+| Server ke sawal (elicitation, sampling, roots) | server-initiated requests | MRTR: `input_required` + retry |
+| List changes aur subscriptions | HTTP GET stream, `resources/subscribe` | ek `subscriptions/listen` stream |
+| Lambe kaam | experimental tasks, core me | Tasks extension (`io.modelcontextprotocol/tasks`), `tasks/get` se poll |
+| Routing | body padhni padti thi | `Mcp-Method`, `Mcp-Name` headers |
+| Hataye gaye | | `ping`, `logging/setLevel`, SSE resume (`Last-Event-ID`) |
+
+**Deprecated aur auth:** Roots, Sampling aur Logging deprecated hain: naye implementation me mat apnao, par kam se kam 12 mahine chalenge (spec ki nayi deprecation policy). Purana HTTP+SSE transport bhi formally deprecated hai. Auth me client ko authorization response ka `iss` validate karna zaroori hai (RFC 9207), aur Dynamic Client Registration deprecated hai; uski jagah Client ID Metadata Documents (CIMD).
+
+**Extensions:** spec me ab formal extensions framework hai (capabilities me `extensions` field). Official extensions: MCP Apps (stable; server chat ke andar sandboxed iframe me interactive UI dikhata hai), Enterprise-Managed Authorization (stable) aur Tasks (beta). TypeScript, Python, Go aur C# SDKs naye spec pe update hue; Python `mcp` 2.0.0 isi din aaya. Official MCP Registry abhi preview me hai.
+
+**Migration me kya karna:** naye servers `2026-07-28` bolein aur `server/discover` implement karein; purane clients ke liye server dono versions support kar sakta hai. Session pe tika logic explicit handles me badlo. `requestState` ko attacker-controlled input maano: business logic pe asar ho to HMAC jaisa integrity check aur expiry lagao.
+
+Poora 2026 stack (Skills, A2A, managed runtimes, sandboxes) [AI Stack in 2026](34-ai-stack-2026.md) me hai.
+
+**Interview tip:** "MCP stateless kyun hua?" Bolo: "Remote servers ko normal HTTP service ki tarah scale karne ke liye. Session aur handshake hatne se koi bhi instance koi bhi request le sakta hai, sticky sessions nahi chahiye. Server ke sawal MRTR se aate hain: `input_required` lautao, client jawab ke saath naye id pe retry kare. State chahiye to explicit handle."
+
+**Common galti:** ye maanna ki saare servers ek din me naye spec pe aa gaye. Bahut servers abhi 2025 wala `initialize` flow bolte hain; client ko `server/discover` aur `UnsupportedProtocolVersionError` se dono versions sambhalne chahiye.
 
 ## MCP vs normal function tool / REST API
 
@@ -571,6 +661,8 @@ if __name__ == "__main__":
 6. `@mcp.prompt()` ek template jo user "/triage" jaise command se chunega (`prompts/get`).
 7. `mcp.run(transport="stdio")` server ko stdin/stdout pe chalata hai. JSON-RPC parsing, `initialize`, `tools/list` sab FastMCP khud sambhalta hai.
 
+> **Note:** Upar ke steps me `initialize` 2025-06-18 flow hai; 2026-07-28 pe `initialize` nahi hota (dekho upar wala "MCP 2026-07-28 me kya badla" section). 2026-07-28 ke liye update hue SDKs (jaise Python `mcp` 2.x) ye farak sambhalte hain.
+
 **Local pe try karo:** `npx @modelcontextprotocol/inspector python server.py` chalao. Browser me MCP Inspector khulta hai; "List Tools" dabao to `list_issues` dikhega, args bhar ke "Run" dabao to asli `tools/call` jaayega aur raw JSON response dikhega. Agent banane se pehle server yahin test karo.
 
 Ab ise LangGraph agent se jodo:
@@ -590,7 +682,7 @@ client = MultiServerMCPClient({
 })
 
 async def main():
-    tools = await client.get_tools()          # initialize + tools/list, sab servers se
+    tools = await client.get_tools()          # tools/list sab servers se (2025 flow me pehle initialize)
     llm = ChatAnthropic(model="claude-sonnet-5-5").bind_tools(tools)
 
     async def agent(state: MessagesState):
@@ -613,7 +705,7 @@ asyncio.run(main())
 **Code me kya ho raha hai (agent):**
 
 1. `MultiServerMCPClient` ko batao kaunse servers hain. `github` stdio pe hai: client khud `python server.py` subprocess start karega. `jira` remote hai: Streamable HTTP + bearer token.
-2. `client.get_tools()` har server se `initialize` aur `tools/list` karta hai (Step 1, 2) aur har MCP tool ko LangChain tool me badal deta hai.
+2. `client.get_tools()` har server se `tools/list` karta hai (2025-06-18 flow me pehle `initialize`, Step 1, 2; 2026-07-28 pe `initialize` nahi hota) aur har MCP tool ko LangChain tool me badal deta hai.
 3. `bind_tools(tools)` tools ke schemas LLM ko deta hai (Step 3).
 4. `agent` node LLM call karta hai; LLM `tool_use` lautata hai (Step 4).
 5. `tools_condition` dekhta hai: tool call hai to `tools` node, warna END.
@@ -740,7 +832,7 @@ flowchart LR
 
 1. Problem: har app × har service ka custom code (N×M). MCP ise N+M banata hai.
 2. Host (app) ke andar har server ke liye ek client; server tools, resources, prompts deta hai.
-3. Connect pe `initialize` + `tools/list`; har sawal pe LLM `tool_use` likhta hai, client `tools/call` bhejta hai.
+3. 2025 flow me connect pe `initialize` + `tools/list` (2026-07-28 me handshake nahi, har request `_meta` me version laati hai); har sawal pe LLM `tool_use` likhta hai, client `tools/call` bhejta hai.
 4. LLM kabhi server se seedha baat nahi karta; JSON-RPC 2.0 messages client aur server ke beech hain.
 5. Local = stdio, remote = Streamable HTTP + OAuth 2.1; tool descriptions untrusted hain.
 
@@ -1071,6 +1163,7 @@ def run(goal: str, url: str, max_steps: int = 15) -> str:
 - [Guardrails & Safety](08-guardrails.md): prompt injection aur tool permissions.
 - [Agentic Patterns: Agents & Multi-agent](04-agent-patterns.md): A2A ke andar multi-agent designs.
 - [Agents in Production](12-agents-in-production.md): sandboxes aur MCP servers deploy karna.
+- [AI Stack in 2026](34-ai-stack-2026.md): MCP ke saath Skills, AG-UI, managed runtimes aur sandboxes.
 - [ReAct lab](/viewinter/agents/lab/react), [Web agent lab](/viewinter/agents/labs/web), [Agent communication lab](/viewinter/agents/labs/comm).
 
 ## Checklist
@@ -1085,3 +1178,4 @@ def run(goal: str, url: str, max_steps: int = 15) -> str:
 - [ ] MCP vs A2A ka difference aur dono saath kaise use hote hain, bata sakta hoon
 - [ ] Code execution sandbox design kar sakta hoon: isolation level, limits, egress control
 - [ ] Browser/computer-use agents ke DOM vs screenshot approaches aur API kab better hai, bata sakta hoon
+- [ ] MCP 2026-07-28 ke badlaav (stateless core, `server/discover`, MRTR, extensions, deprecations) bata sakta hoon
