@@ -1,0 +1,466 @@
+[
+  {
+    "id": "agents-33-deep-agents-01",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "easy",
+    "q": {
+      "hi": "Deep Agents (`deepagents`) LangChain stack me kahan baitha hai?",
+      "en": "Where does Deep Agents (`deepagents`) sit in the LangChain stack?"
+    },
+    "options": {
+      "hi": [
+        "Ye LangGraph ki jagah naya runtime hai",
+        "Ye sirf ek prompt template library hai",
+        "Ye `create_agent` ke upar opinionated harness hai, jo LangGraph pe chalta hai",
+        "Ye sirf Claude models ke liye ek hosted service hai"
+      ],
+      "en": [
+        "It is a new runtime that replaces LangGraph",
+        "It is only a prompt template library",
+        "It is an opinionated harness on top of `create_agent`, running on LangGraph",
+        "It is a hosted service only for Claude models"
+      ]
+    },
+    "answer": 2,
+    "why": {
+      "hi": "LangGraph runtime hai, `create_agent` minimal harness, aur Deep Agents uske upar file tools, subagents aur summarization ka stack jodta hai. Model koi bhi LangChain model ho sakta hai.",
+      "en": "LangGraph is the runtime, `create_agent` the minimal harness, and Deep Agents adds a stack of file tools, subagents and summarization on top. Any LangChain model works."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-02",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "easy",
+    "q": {
+      "hi": "`deepagents` 0.7 ke baad `create_deep_agent` me `write_todos` planning tool ka kya status hai?",
+      "en": "After `deepagents` 0.7, what is the status of the `write_todos` planning tool in `create_deep_agent`?"
+    },
+    "options": {
+      "hi": [
+        "Opt-in hai: chahiye to `TodoListMiddleware` khud jodo",
+        "Hamesha on hai aur hata nahi sakte",
+        "Library se poori tarah hata diya gaya",
+        "Sirf JS package me milta hai"
+      ],
+      "en": [
+        "It is opt-in: add `TodoListMiddleware` yourself if you want it",
+        "It is always on and cannot be removed",
+        "It was removed from the library completely",
+        "It exists only in the JS package"
+      ]
+    },
+    "answer": 0,
+    "why": {
+      "hi": "0.7 (July 2026) me planning opt-in hui aur default system prompt khaali hua, jisse default input tokens lagbhag 65% kam hue.",
+      "en": "In 0.7 (July 2026) planning became opt-in and the default system prompt became empty, cutting default input tokens by about 65%."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-03",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "easy",
+    "q": {
+      "hi": "Deep agent me subagent ka sabse bada faayda kya hai?",
+      "en": "What is the biggest benefit of a subagent in a deep agent?"
+    },
+    "options": {
+      "hi": [
+        "Har subagent alag server pe chalta hai to latency zero ho jaati hai",
+        "Subagent main agent ki poori history yaad rakhta hai",
+        "Subagent tool calls ki zarurat khatam kar deta hai",
+        "Subagent fresh context me bhaari kaam karke sirf final jawab lautata hai, to main context saaf rehta hai"
+      ],
+      "en": [
+        "Each subagent runs on a separate server, so latency becomes zero",
+        "A subagent remembers the main agent's full history",
+        "A subagent removes the need for tool calls",
+        "A subagent does heavy work in a fresh context and returns only a final answer, so the main context stays clean"
+      ]
+    },
+    "answer": 3,
+    "why": {
+      "hi": "Ise context isolation kehte hain. Search results ya logs subagent ke context me rehte hain; main agent ko sirf chhota summary milta hai.",
+      "en": "This is context isolation. Search results or logs stay in the subagent's context; the main agent gets only a short summary."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-04",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "medium",
+    "q": {
+      "hi": "`CompositeBackend(default=StateBackend(), routes={\"/memories/\": StoreBackend(...)})` me agent `write_file(\"/memories/prefs.md\", ...)` karta hai. File kahan aur kis key se jaati hai?",
+      "en": "With `CompositeBackend(default=StateBackend(), routes={\"/memories/\": StoreBackend(...)})`, the agent calls `write_file(\"/memories/prefs.md\", ...)`. Where does the file go, and under which key?"
+    },
+    "options": {
+      "hi": [
+        "State me, key `/memories/prefs.md`",
+        "Store me, key `/prefs.md`, kyunki prefix strip hota hai",
+        "Store me, key `/memories/prefs.md`",
+        "Dono backends me copy hoti hai"
+      ],
+      "en": [
+        "In state, key `/memories/prefs.md`",
+        "In the store, key `/prefs.md`, because the prefix is stripped",
+        "In the store, key `/memories/prefs.md`",
+        "It is copied to both backends"
+      ]
+    },
+    "answer": 1,
+    "why": {
+      "hi": "Sabse lamba matching prefix jeet-ta hai aur aage bhejne se pehle hat jaata hai. Isiliye store me `AGENTS.md` seed karte waqt key `/AGENTS.md` rakho.",
+      "en": "The longest matching prefix wins and is stripped before forwarding. That is why you seed `AGENTS.md` in the store under the key `/AGENTS.md`."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-05",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "medium",
+    "q": {
+      "hi": "Multi-user app me ek user ki saved memory doosre user ko dikh rahi hai. Deep Agents me sabse sambhav wajah?",
+      "en": "In a multi-user app, one user's saved memory shows up for another user. What is the most likely cause in Deep Agents?"
+    },
+    "options": {
+      "hi": [
+        "`StateBackend` threads ke paar data share karta hai",
+        "Summarization ne do users ki history mila di",
+        "`StoreBackend` ko user ID wala `namespace` function nahi diya",
+        "Prompt caching ne ek user ka jawab doosre ko de diya"
+      ],
+      "en": [
+        "`StateBackend` shares data across threads",
+        "Summarization mixed two users' histories",
+        "`StoreBackend` was not given a `namespace` function with the user ID",
+        "Prompt caching served one user's answer to another"
+      ]
+    },
+    "answer": 2,
+    "why": {
+      "hi": "Bina namespace ke store poore assistant ke saare users me shared hai. Fix: `namespace=lambda rt: (\"memories\", rt.context.user_id)`.",
+      "en": "Without a namespace the store is shared by all users of the assistant. Fix: `namespace=lambda rt: (\"memories\", rt.context.user_id)`."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-06",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "medium",
+    "q": {
+      "hi": "Deep Agents me context window bharne lagta hai. Default behaviour kya hai?",
+      "en": "In Deep Agents the context window starts to fill up. What is the default behaviour?"
+    },
+    "options": {
+      "hi": [
+        "Run error ke saath ruk jaata hai",
+        "Sabse purane messages bina summary ke delete ho jaate hain",
+        "Agent apne aap bade context wale model pe switch karta hai",
+        "85% pe purani history ka summary banta hai aur 20k tokens se bade tool outputs file me offload hote hain"
+      ],
+      "en": [
+        "The run stops with an error",
+        "The oldest messages are deleted with no summary",
+        "The agent switches to a model with a bigger context on its own",
+        "At 85% the old history is summarized, and tool outputs over 20k tokens are offloaded to files"
+      ]
+    },
+    "answer": 3,
+    "why": {
+      "hi": "`SummarizationMiddleware` `max_input_tokens` ke 85% pe trigger hota hai aur 10% recent rakhta hai; 20k tokens se bade tool outputs turant default backend me file bante hain, context me sirf preview aur path.",
+      "en": "`SummarizationMiddleware` triggers at 85% of `max_input_tokens` and keeps the recent 10%; tool outputs over 20k tokens become files in the default backend at once, with only a preview and the path in context."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-07",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "hard",
+    "q": {
+      "hi": "`interrupt_on={\"post_to_slack\": True}` laga hai, par approval ke baad agent shuru se chalne laga aur pause hua kaam kho gaya. Sabse sambhav wajah?",
+      "en": "`interrupt_on={\"post_to_slack\": True}` is set, but after approval the agent started from scratch and the paused work was lost. Most likely cause?"
+    },
+    "options": {
+      "hi": [
+        "Resume pe naya `thread_id` bheja, ya checkpointer nahi tha ya in-memory tha aur process restart hua",
+        "`post_to_slack` ka docstring nahi tha",
+        "Summarization ne interrupt hata diya",
+        "`interrupt_on` sirf built-in file tools pe kaam karta hai"
+      ],
+      "en": [
+        "A new `thread_id` was sent on resume, or there was no checkpointer or it was in-memory and the process restarted",
+        "`post_to_slack` had no docstring",
+        "Summarization removed the interrupt",
+        "`interrupt_on` works only on built-in file tools"
+      ]
+    },
+    "answer": 0,
+    "why": {
+      "hi": "Pause aur resume checkpointer pe tika hai. Same `thread_id` aur durable checkpointer (jaise Postgres) ke saath `Command(resume=...)` bhejna zaroori hai.",
+      "en": "Pause and resume depend on the checkpointer. You must send `Command(resume=...)` with the same `thread_id` and a durable checkpointer (such as Postgres)."
+    }
+  },
+  {
+    "id": "agents-33-deep-agents-08",
+    "section": "agents",
+    "topic": "33-deep-agents",
+    "level": "hard",
+    "q": {
+      "hi": "Agent ka backend `CompositeBackend(default=<sandbox>, routes={\"/memories/\": StoreBackend(...)})` hai, aur `permissions` me `/memories/**` pe write deny hai. `execute` ab bhi kya bypass kar sakta hai?",
+      "en": "The agent's backend is `CompositeBackend(default=<sandbox>, routes={\"/memories/\": StoreBackend(...)})`, and `permissions` deny writes on `/memories/**`. What can `execute` still bypass?"
+    },
+    "options": {
+      "hi": [
+        "Kuch nahi; deny rule `execute` pe bhi lagta hai",
+        "Sandbox ki apni files (default route): shell commands unhe padh, badal ya mita sakti hain, path rules nahi rokte",
+        "`/memories/` wala store, kyunki shell se store bhi edit hota hai",
+        "Rule sandbox pe bhi lagta hai, bas ek warning aati hai"
+      ],
+      "en": [
+        "Nothing; the deny rule applies to `execute` too",
+        "The sandbox's own files (the default route): shell commands can read, change or delete them, and path rules do not stop them",
+        "The `/memories/` store, because the shell can edit the store too",
+        "The rule also applies to the sandbox; it only logs a warning"
+      ]
+    },
+    "answer": 1,
+    "why": {
+      "hi": "Path `permissions` file tools ke liye hain. 0.7.56 me sandbox default pe rule lagao to agent banate hi `NotImplementedError` aata hai, isliye rules sirf `/memories/` jaise non-sandbox routes pe lagte hain. Shell sandbox ke andar jo chahe kar sakta hai, to sandbox isolation hi boundary hai.",
+      "en": "Path `permissions` are for file tools. In 0.7.56, a rule on the sandbox default raises `NotImplementedError` when the agent is built, so rules only go on non-sandbox routes like `/memories/`. The shell can do anything inside the sandbox, so sandbox isolation is the boundary."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-01",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "easy",
+    "q": {
+      "hi": "2026 me 'agent harness' kise kehte hain?",
+      "en": "What is an 'agent harness' in 2026?"
+    },
+    "options": {
+      "hi": [
+        "Ek model gateway jo requests alag providers pe route karta hai",
+        "Sirf ek prompt template library",
+        "Ready-made agent jisme loop, file aur shell tools, subagents aur context compaction pehle se jude hote hain",
+        "Ek vector database jo agent ki memory rakhta hai"
+      ],
+      "en": [
+        "A model gateway that routes requests to different providers",
+        "Just a prompt template library",
+        "A ready-made agent with the loop, file and shell tools, subagents and context compaction already wired in",
+        "A vector database that holds the agent's memory"
+      ]
+    },
+    "answer": 2,
+    "why": {
+      "hi": "Harness = tested agent loop + built-in tools + subagents + compaction. Framework me ye sab tum khud jodte ho.",
+      "en": "Harness = a tested agent loop + built-in tools + subagents + compaction. In a framework you assemble all of this yourself."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-02",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "easy",
+    "q": {
+      "hi": "Agent Skill ka poora `SKILL.md` model ke context me kab load hota hai?",
+      "en": "When is an Agent Skill's full `SKILL.md` loaded into the model's context?"
+    },
+    "options": {
+      "hi": [
+        "Sirf tab jab task skill ki description se match kare",
+        "Har turn pe, saare skills ke saath",
+        "Sirf agent deploy hote waqt, ek baar",
+        "Kabhi nahi; skills sirf MCP server pe chalte hain"
+      ],
+      "en": [
+        "Only when the task matches the skill's description",
+        "On every turn, along with all skills",
+        "Only once, when the agent is deployed",
+        "Never; skills only run on an MCP server"
+      ]
+    },
+    "answer": 0,
+    "why": {
+      "hi": "Progressive disclosure: pehle sirf name aur description context me jaate hain, poora skill tabhi jab kaam match kare.",
+      "en": "Progressive disclosure: only the name and description go into context at first; the full skill loads only when the task matches."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-03",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "easy",
+    "q": {
+      "hi": "December 2026 me OpenAI ke visual Agent Builder (AgentKit) ka status kya hai?",
+      "en": "What is the status of OpenAI's visual Agent Builder (AgentKit) in December 2026?"
+    },
+    "options": {
+      "hi": [
+        "GA hua aur Agents SDK ki jagah le liya",
+        "Beta me hai, sirf enterprise ke liye",
+        "Open-source karke AAIF (Linux Foundation) ko donate kar diya gaya",
+        "30 November 2026 ko band ho gaya; Agents SDK ya ChatGPT Workspace Agents pe jaane ko kaha"
+      ],
+      "en": [
+        "It went GA and replaced the Agents SDK",
+        "It is in beta, enterprise only",
+        "It was open-sourced and donated to the AAIF (Linux Foundation)",
+        "It shut down on 30 November 2026; users were pointed to the Agents SDK or ChatGPT Workspace Agents"
+      ]
+    },
+    "answer": 3,
+    "why": {
+      "hi": "Sabak: logic sirf vendor ke visual builder me rakhna risky hai; code SDK aur open protocols safe hain.",
+      "en": "The lesson: keeping logic only in a vendor's visual builder is risky; code SDKs and open protocols are safer."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-04",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "medium",
+    "q": {
+      "hi": "MCP 2026-07-28 me `initialize` handshake hatne ke baad client protocol version server ko kaise batata hai?",
+      "en": "After MCP 2026-07-28 removed the `initialize` handshake, how does a client tell the server its protocol version?"
+    },
+    "options": {
+      "hi": [
+        "Connect pe ek baar `Mcp-Session-Id` header se",
+        "Har request ke `params._meta` me (`io.modelcontextprotocol/protocolVersion`), aur HTTP pe `MCP-Protocol-Version` header se",
+        "Sirf ek baar `server/discover` call me; uske baad requests me version nahi jaata",
+        "Client ko version batane ki zarurat hi nahi"
+      ],
+      "en": [
+        "Once on connect, through the `Mcp-Session-Id` header",
+        "In every request's `params._meta` (`io.modelcontextprotocol/protocolVersion`), plus the `MCP-Protocol-Version` header over HTTP",
+        "Only once, in a `server/discover` call; later requests carry no version",
+        "The client never needs to send a version"
+      ]
+    },
+    "answer": 1,
+    "why": {
+      "hi": "Stateless core: har request self-contained hai, `Mcp-Session-Id` bhi hat gaya. `server/discover` optional up-front check hai, par version phir bhi har request ke `_meta` me jaata hai.",
+      "en": "Stateless core: every request is self-contained and `Mcp-Session-Id` is gone. `server/discover` is an optional up-front check, but the version still goes in every request's `_meta`."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-05",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "medium",
+    "q": {
+      "hi": "Server ne `create_refund` pe `resultType: \"input_required\"` lautaya. MRTR me client ko kya karna chahiye?",
+      "en": "The server returned `resultType: \"input_required\"` for `create_refund`. What should the client do under MRTR?"
+    },
+    "options": {
+      "hi": [
+        "Usi JSON-RPC `id` pe stream khula rakh ke jawab ka wait karna",
+        "`requestState` ko decode karke apni marzi se badalna",
+        "User se input leke naye `id` ke saath wahi request dobara bhejna, `inputResponses` aur same `requestState` ke saath",
+        "Refund ko failed maan ke chhod dena"
+      ],
+      "en": [
+        "Keep the stream open on the same JSON-RPC `id` and wait for an answer",
+        "Decode `requestState` and change it as needed",
+        "Get the input from the user and resend the same request under a new `id`, with `inputResponses` and the same `requestState`",
+        "Treat the refund as failed and drop it"
+      ]
+    },
+    "answer": 2,
+    "why": {
+      "hi": "Retry ek independent nayi request hai (naya `id`). `requestState` opaque hai: client use bina badle wapas bhejta hai.",
+      "en": "The retry is an independent new request (new `id`). `requestState` is opaque: the client sends it back unchanged."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-06",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "medium",
+    "q": {
+      "hi": "Multi-tenant SaaS me users ka diya hua untrusted code agent chalata hai. Sabse sahi isolation kya hai?",
+      "en": "An agent in a multi-tenant SaaS runs untrusted code from users. What is the best isolation?"
+    },
+    "options": {
+      "hi": [
+        "Har session ka alag microVM sandbox (jaise E2B), limits aur default-deny network ke saath",
+        "App server pe `exec()`, try-except ke saath",
+        "Sab users ke liye ek shared Docker container",
+        "Sirf prompt me likhna ki 'dangerous code mat chalao'"
+      ],
+      "en": [
+        "A separate microVM sandbox per session (like E2B), with limits and default-deny network",
+        "`exec()` on the app server inside a try-except",
+        "One shared Docker container for all users",
+        "Just writing 'do not run dangerous code' in the prompt"
+      ]
+    },
+    "answer": 0,
+    "why": {
+      "hi": "microVM ka apna kernel hota hai, plain container kernel share karta hai. Per-session sandbox se ek tenant doosre ki files nahi dekhta.",
+      "en": "A microVM has its own kernel; a plain container shares the kernel. A sandbox per session keeps one tenant out of another's files."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-07",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "hard",
+    "q": {
+      "hi": "Tumhara MCP server MRTR ke `requestState` me refund amount encode karta hai. Spec ke hisaab se kya zaroori hai?",
+      "en": "Your MCP server encodes the refund amount inside MRTR's `requestState`. What does the spec require?"
+    },
+    "options": {
+      "hi": [
+        "Kuch nahi; `requestState` client kabhi nahi badalta",
+        "Use plain base64 rakho taaki client debug kar sake",
+        "Amount ko `Mcp-Name` header me bhi daalo",
+        "Use attacker-controlled input maano: integrity protection (jaise HMAC) zaroori hai aur verification fail ho to reject; replay se bachne ke liye expiry aur principal bhi rakhne chahiye"
+      ],
+      "en": [
+        "Nothing; clients never change `requestState`",
+        "Keep it plain base64 so the client can debug it",
+        "Also put the amount in the `Mcp-Name` header",
+        "Treat it as attacker-controlled input: integrity protection (such as an HMAC) is required and state that fails verification is rejected; an expiry and the principal should also be included against replay"
+      ]
+    },
+    "answer": 3,
+    "why": {
+      "hi": "Spec: `requestState` authorization ya business logic pe asar kare to integrity protect karna aur fail state reject karna MUST hai. Principal, short expiry aur request identifier daalna SHOULD hai (replay window chhota karne ke liye).",
+      "en": "The spec: if `requestState` affects authorization or business logic, protecting its integrity and rejecting state that fails verification is a MUST. Including the principal, a short expiry and a request identifier is a SHOULD (to bound replay)."
+    }
+  },
+  {
+    "id": "agents-34-ai-stack-2026-08",
+    "section": "agents",
+    "topic": "34-ai-stack-2026",
+    "level": "hard",
+    "q": {
+      "hi": "Deep-research agent me 8 researcher subagents parallel chal rahe hain aur main agent ka context bhar ja raha hai. Sabse sahi fix kya hai?",
+      "en": "In a deep-research agent, 8 researcher subagents run in parallel and the main agent's context keeps filling up. What is the best fix?"
+    },
+    "options": {
+      "hi": [
+        "Bada context window wala model le lo, design same rakho",
+        "Researchers sirf chhote notes (quotes aur URLs) files me likhein aur summary lautayein; writer notes padhe",
+        "Researchers ko sequential chala do",
+        "Citations hata do taaki tokens bachein"
+      ],
+      "en": [
+        "Switch to a model with a bigger context window and keep the design",
+        "Have researchers write only short notes (quotes and URLs) to files and return a summary; the writer reads the notes",
+        "Run the researchers one after another",
+        "Drop the citations to save tokens"
+      ]
+    },
+    "answer": 1,
+    "why": {
+      "hi": "Subagents ka fayda context isolation hai: unka poora kaam main context me nahi aana chahiye. Notes files me, summary wapas.",
+      "en": "The point of subagents is context isolation: their full work should not land in the main context. Notes go to files, a summary comes back."
+    }
+  }
+]
